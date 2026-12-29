@@ -42,7 +42,11 @@ export {
   simToRenderPos,
   type SimVec3,
 } from "./coords.js";
-export { RenderEngine, type RenderEngineOptions } from "./engine.js";
+export {
+  RenderEngine,
+  type LightingPresetWithHdri,
+  type RenderEngineOptions,
+} from "./engine.js";
 export {
   WeaponViewmodelRig,
   normalizeWeaponId,

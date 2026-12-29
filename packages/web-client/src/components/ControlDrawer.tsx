@@ -10,10 +10,12 @@ import type { ControlScheme } from "../input.js";
 interface ControlDrawerProps {
   activeMapId: string;
   activeMapName: string;
+  teleporterCount: number;
   mapLoading: boolean;
   mapError: string | null;
   godMode: boolean;
   noclip: boolean;
+  cameraFeedbackEnabled: boolean;
   posX: number;
   posY: number;
   posZ: number;
@@ -29,6 +31,7 @@ interface ControlDrawerProps {
   onLoadCustomBspJson: (rawJson: string, filename: string) => void;
   onToggleGodMode: () => void;
   onToggleNoclip: () => void;
+  onChangeCameraFeedback: (enabled: boolean) => void;
   onOpenArmory: () => void;
   onSelectPack: (packId: string) => void;
   onSelectQuality: (tier: QualityTier) => void;
@@ -54,12 +57,12 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
   const [tab, setTab] = createSignal<"maps" | "materials" | "physics">("maps");
   let bspFileInput!: HTMLInputElement;
 
-  // Present Citadel Royal Sunlit PBR first among all 5 modular PBR packs
+  // Present Photoreal Scanned PBR (Poly Haven CC0) first among modular PBR packs
   const orderedPacks = createMemo(() => {
     const list = [...props.packs];
     list.sort((a, b) => {
-      if (a.id === "citadel-royal-pbr") return -1;
-      if (b.id === "citadel-royal-pbr") return 1;
+      if (a.id === "photoreal-pbr") return -1;
+      if (b.id === "photoreal-pbr") return 1;
       return 0;
     });
     return list;
@@ -86,7 +89,7 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
           class={tab() === "maps" ? "drawer-tab active" : "drawer-tab"}
           onClick={() => setTab("maps")}
         >
-          Maps &amp; God
+          Maps &amp; Sandbox
         </button>
         <button
           class={tab() === "materials" ? "drawer-tab active" : "drawer-tab"}
@@ -103,10 +106,10 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
       </div>
 
       <div class="drawer-body">
-        {/* TAB 1: Live Map Switcher, God Mode, Noclip & Custom BSP Loader */}
+        {/* TAB 1: Official 1:1 UrT Maps, Sandbox Cheats & Custom BSP Loader */}
         <Show when={tab() === "maps"}>
           <div>
-            <div class="section-title">Live Arena &amp; Castle Maps</div>
+            <div class="section-title">Official 1:1 UrT Maps &amp; Sandbox</div>
             <For each={MAP_CATALOG}>
               {(entry) => {
                 const active = () => props.activeMapId === entry.id;
@@ -118,9 +121,16 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
                   >
                     <div class="pack-card-head-row">
                       <span class="pack-card-name">{entry.name}</span>
-                      <Show when={active()}>
-                        <span class="map-live-pill">ACTIVE</span>
-                      </Show>
+                      <div class="map-card-pills">
+                        <Show when={active() && props.teleporterCount > 0}>
+                          <span class="map-tp-pill">
+                            {props.teleporterCount} teleporters
+                          </span>
+                        </Show>
+                        <Show when={active()}>
+                          <span class="map-live-pill">ACTIVE</span>
+                        </Show>
+                      </div>
                     </div>
                     <div class="pack-card-desc">{entry.tagline}</div>
                   </button>
@@ -128,7 +138,9 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
               }}
             </For>
             <Show when={props.mapLoading}>
-              <div class="map-status-msg">Loading map geometry &amp; PBR materials...</div>
+              <div class="map-status-msg">
+                Streaming 1:1 BSP geometry, BVH collision &amp; baked GI lightmaps...
+              </div>
             </Show>
             <Show when={props.mapError}>
               {(err) => <div class="map-error-msg">{err()}</div>}
@@ -152,9 +164,14 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
               </button>
             </div>
             <div class="sandbox-coords-box">
-              <span>
-                MAP: <strong>{props.activeMapName}</strong>
-              </span>
+              <div class="sandbox-meta-row">
+                <span>
+                  MAP: <strong>{props.activeMapName}</strong>
+                </span>
+                <Show when={props.teleporterCount > 0}>
+                  <span class="map-tp-pill">{props.teleporterCount} teleporters</span>
+                </Show>
+              </div>
               <span>
                 POS: <strong>{Math.round(props.posX)}</strong>,{" "}
                 <strong>{Math.round(props.posY)}</strong>,{" "}
@@ -174,9 +191,9 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
             <div class="section-title">Import Custom BSP / Arena JSON</div>
             <div class="bsp-upload-box">
               <p class="pack-card-desc" style={{ "margin-bottom": "8px" }}>
-                Drop any compiled <code>crates/bsp-loader</code> JSON (e.g.{" "}
-                <code>ut42_bstjumps_u2.json</code>) or <code>ArenaDefinition</code> JSON to
-                stream it live into WebGPU.
+                Load any compiled <code>crates/bsp-loader</code> JSON (e.g.{" "}
+                <code>ut42_bstjumps_u2.json</code>) with native BVH collision, baked
+                lightmaps &amp; teleporters directly into WebGPU.
               </p>
               <input
                 ref={bspFileInput}
@@ -196,7 +213,7 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
           </div>
         </Show>
 
-        {/* TAB 2: All 5 Modular PBR Texture Packs & Live TSL Modifiers */}
+        {/* TAB 2: Modular PBR Texture Packs & Live TSL Modifiers */}
         <Show when={tab() === "materials"}>
           <div>
             <div class="section-title">
@@ -384,7 +401,7 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
           </div>
 
           <div>
-            <div class="section-title">Core Rules</div>
+            <div class="section-title">Core Rules &amp; Camera Parity</div>
             <label class="toggle-row">
               <span>Infinite Stamina (g_stamina 2)</span>
               <input
@@ -402,6 +419,16 @@ export const ControlDrawer: Component<ControlDrawerProps> = (props) => {
                 checked={props.physics.auto_hop_on_hold}
                 onChange={(e) =>
                   props.onPatchPhysics({ auto_hop_on_hold: e.currentTarget.checked })
+                }
+              />
+            </label>
+            <label class="toggle-row">
+              <span>Camera Tilt &amp; FOV Kick (Off = Pure UrT 4.3.4)</span>
+              <input
+                type="checkbox"
+                checked={props.cameraFeedbackEnabled}
+                onChange={(e) =>
+                  props.onChangeCameraFeedback(e.currentTarget.checked)
                 }
               />
             </label>

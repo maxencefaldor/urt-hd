@@ -84,6 +84,8 @@ export interface BspMaterialMeshDto {
   positions: number[] | Float32Array;
   normals: number[] | Float32Array;
   uvs: number[] | Float32Array;
+  /** Optional baked Quake III lightmap atlas UVs (`uv1`, 2 floats per vertex). */
+  lightmap_uvs?: number[] | Float32Array;
   indices: number[] | Uint32Array;
 }
 
@@ -151,11 +153,15 @@ export interface LoadedBspMapDto {
   hurt_triggers?: BspTriggerHurtDto[];
   worldspawn?: Record<string, string>;
   stats?: BspLoadStatsDto;
+  /** Optional base64-encoded PNG atlas of all baked Quake III BSP lightmap pages. */
+  lightmap_atlas_png_b64?: string | null;
 }
 
 export interface BuildBspArenaOptions {
   /** Render subtle translucent glowing cyan portal frames/pads for walk-in teleporters (default: true). */
   showTeleporters?: boolean;
+  /** Intensity multiplier for baked Quake III BSP lightmaps (default: 1.35). */
+  lightMapIntensity?: number;
 }
 
 /**
@@ -1512,7 +1518,9 @@ export function buildBspArenaScene(
 
   const geometries: THREE.BufferGeometry[] = [];
   const localMaterials: THREE.Material[] = [];
+  const lightmappedMeshes: THREE.Mesh[] = [];
   const sceneBounds = new THREE.Box3();
+  const lightMapIntensity = options.lightMapIntensity ?? 1.35;
 
   for (let i = 0; i < bsp.render_meshes.length; i++) {
     const batch = bsp.render_meshes[i];
@@ -1551,6 +1559,16 @@ export function buildBspArenaScene(
       geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(vertexCount * 2), 2));
     }
 
+    let hasLightmapUvs = false;
+    if (batch.lightmap_uvs && batch.lightmap_uvs.length === vertexCount * 2) {
+      const lmUvs =
+        batch.lightmap_uvs instanceof Float32Array
+          ? batch.lightmap_uvs
+          : new Float32Array(batch.lightmap_uvs);
+      geo.setAttribute("uv1", new THREE.BufferAttribute(lmUvs, 2));
+      hasLightmapUvs = true;
+    }
+
     // Always use Uint32 index buffers so large BSP batches (> 65,535 verts) never overflow.
     geo.setIndex(new THREE.Uint32BufferAttribute(indices, 1));
 
@@ -1576,7 +1594,100 @@ export function buildBspArenaScene(
     };
 
     registry.bindMesh(mesh, batch.semantic_material_id);
+    if (hasLightmapUvs) {
+      lightmappedMeshes.push(mesh);
+    }
     group.add(mesh);
+  }
+
+  // Decode optional baked Quake III lightmap PNG atlas & apply cleanly via per-scene cloned materials
+  // so MaterialRegistry's shared materials stay unpolluted across map switches and async Poly Haven
+  // texture upgrades / Texture Pack hot-swaps automatically retain baked GI lightmaps with zero leaks!
+  let disposed = false;
+  let lightmapTexture: THREE.Texture | null = null;
+  let lightmapImage: HTMLImageElement | null = null;
+  const baseToLightmappedMat = new Map<THREE.Material, THREE.Material>();
+  const activeClonedLightmapMats = new Set<THREE.Material>();
+
+  const syncLightmapMaterials = (): void => {
+    if (disposed || !lightmapTexture || lightmappedMeshes.length === 0) return;
+
+    const usedClones = new Set<THREE.Material>();
+    for (let i = 0; i < lightmappedMeshes.length; i++) {
+      const mesh = lightmappedMeshes[i]!;
+      const curMat = mesh.material;
+      if (Array.isArray(curMat)) continue;
+
+      if (activeClonedLightmapMats.has(curMat)) {
+        usedClones.add(curMat);
+        continue;
+      }
+
+      // MaterialRegistry assigned or hot-swapped a fresh base material (initial bind, async external
+      // Poly Haven PBR arrival, Texture Pack switch, or Quality Tier change) -> clone with lightMap!
+      let cloned = baseToLightmappedMat.get(curMat);
+      if (!cloned) {
+        cloned = curMat.clone();
+        const lmCapable = cloned as THREE.Material & {
+          lightMap?: THREE.Texture | null;
+          lightMapIntensity?: number;
+        };
+        lmCapable.lightMap = lightmapTexture;
+        lmCapable.lightMapIntensity = lightMapIntensity;
+        cloned.needsUpdate = true;
+        baseToLightmappedMat.set(curMat, cloned);
+        activeClonedLightmapMats.add(cloned);
+      }
+      mesh.material = cloned;
+      usedClones.add(cloned);
+    }
+
+    // Dispose any superseded clones after a Texture Pack swap or async texture upgrade
+    if (usedClones.size < activeClonedLightmapMats.size) {
+      for (const [baseMat, cloneMat] of baseToLightmappedMat.entries()) {
+        if (!usedClones.has(cloneMat)) {
+          cloneMat.dispose();
+          baseToLightmappedMat.delete(baseMat);
+          activeClonedLightmapMats.delete(cloneMat);
+        }
+      }
+    }
+  };
+
+  let unsubscribePack: (() => void) | null = null;
+  const atlasB64 = bsp.lightmap_atlas_png_b64?.trim();
+  if (
+    atlasB64 &&
+    lightmappedMeshes.length > 0 &&
+    typeof Image !== "undefined"
+  ) {
+    const img = new Image();
+    lightmapImage = img;
+    img.decoding = "async";
+    img.onload = () => {
+      if (disposed) return;
+      const tex = new THREE.Texture(img);
+      tex.name = `${bsp.map_name || "bsp"}_lightmap_atlas`;
+      tex.channel = 1; // Sample BufferGeometry 'uv1' lightmap atlas coordinates in WebGPU/TSL
+      tex.flipY = true; // Matches crates/bsp-loader lightmap.rs `v = 1.0 - px_y / height` convention
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+
+      lightmapTexture = tex;
+      syncLightmapMaterials();
+    };
+    img.src = atlasB64.startsWith("data:")
+      ? atlasB64
+      : `data:image/png;base64,${atlasB64}`;
+
+    unsubscribePack = registry.onPackChange(() => {
+      syncLightmapMaterials();
+    });
   }
 
   // Subtle translucent glowing cyan portal gates & compact pads for jump-map teleporters.
@@ -1676,7 +1787,23 @@ export function buildBspArenaScene(
     group,
     bounds: sceneBounds.isEmpty() ? undefined : sceneBounds,
     teleporterGroup,
+    update: atlasB64 ? () => syncLightmapMaterials() : undefined,
     dispose: () => {
+      disposed = true;
+      unsubscribePack?.();
+      if (lightmapImage) {
+        lightmapImage.onload = null;
+        lightmapImage = null;
+      }
+      for (const cloneMat of activeClonedLightmapMats) {
+        cloneMat.dispose();
+      }
+      activeClonedLightmapMats.clear();
+      baseToLightmappedMat.clear();
+      if (lightmapTexture) {
+        lightmapTexture.dispose();
+        lightmapTexture = null;
+      }
       for (const g of geometries) g.dispose();
       for (const m of localMaterials) m.dispose();
     },

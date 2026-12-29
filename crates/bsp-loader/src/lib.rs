@@ -1,4 +1,5 @@
 pub mod ibsp;
+pub mod lightmap;
 pub mod material;
 pub mod pk3;
 
@@ -11,6 +12,10 @@ pub use ibsp::{
     LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_FOGS, LUMP_LEAFBRUSHES, LUMP_LEAFS,
     LUMP_LEAFSURFACES, LUMP_LIGHTGRID, LUMP_LIGHTMAPS, LUMP_MESHVERTS, LUMP_MODELS, LUMP_NODES,
     LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, LUMP_VISIBILITY, Q3_UV_TO_METERS, QU_TO_METERS,
+};
+pub use lightmap::{
+    color_shift_lighting_rgb, decode_base64, encode_base64, encode_rgb_png, PackedLightmapAtlas,
+    HALF_TEXEL_INSET, LIGHTMAP_OVERBRIGHT_SHIFT, LIGHTMAP_PAGE_BYTES, LIGHTMAP_TILE_SIZE,
 };
 pub use material::{
     is_invisible_render_shader, is_tool_shader, map_shader_to_semantic_material,

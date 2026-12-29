@@ -18,11 +18,12 @@ import {
 import type { ControlScheme } from "./input.js";
 
 const INITIAL_HUD: HudTelemetry = {
-  activeMapId: "ut_citadel",
-  activeMapName: "Citadel of Saint-Aurelian",
+  activeMapId: "ut4_abbey",
+  activeMapName: "Abbey (ut4_abbey)",
+  teleporterCount: 0,
   godMode: false,
   noclip: false,
-  posX: -360,
+  posX: 0,
   posY: 0,
   posZ: 28,
 
@@ -32,7 +33,7 @@ const INITIAL_HUD: HudTelemetry = {
   lastJumpDistance: 0,
   stamina: 300,
   maxStamina: 300,
-  infiniteStamina: true,
+  infiniteStamina: false,
   isExhausted: false,
   wallJumpsUsed: 0,
   wallJumpMax: 3,
@@ -43,7 +44,7 @@ const INITIAL_HUD: HudTelemetry = {
   optimalStrafeDeg: 0,
   actualStrafeDeg: 0,
   strafeEfficiency: 0,
-  groundMaterial: "castle/cobblestone",
+  groundMaterial: "sandstone/abbey_stone",
   jumpTimerSecs: 0,
   hasCheckpoint: false,
 
@@ -93,6 +94,9 @@ export const App: Component = () => {
 
   const [ready, setReady] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [loadingLabel, setLoadingLabel] = createSignal<string | null>(
+    "Loading Abbey (1:1 Official BSP + Scanned PBR)...",
+  );
   const [locked, setLocked] = createSignal(false);
   const [touchActive, setTouchActive] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
@@ -100,21 +104,23 @@ export const App: Component = () => {
   const [sessionRef, setSessionRef] = createSignal<GameSession | null>(null);
 
   const [hud, setHud] = createSignal<HudTelemetry>(INITIAL_HUD);
-  const [activeMapId, setActiveMapId] = createSignal("ut_citadel");
-  const [activeMapName, setActiveMapName] = createSignal("Citadel of Saint-Aurelian");
+  const [activeMapId, setActiveMapId] = createSignal("ut4_abbey");
+  const [activeMapName, setActiveMapName] = createSignal("Abbey (ut4_abbey)");
+  const [teleporterCount, setTeleporterCount] = createSignal(0);
   const [mapLoading, setMapLoading] = createSignal(false);
   const [mapError, setMapError] = createSignal<string | null>(null);
   const [godMode, setGodMode] = createSignal(false);
   const [noclip, setNoclip] = createSignal(false);
+  const [cameraFeedbackEnabled, setCameraFeedbackEnabled] = createSignal(false);
 
   const [packs, setPacks] = createSignal<TexturePackManifest[]>([]);
   const [activePack, setActivePack] = createSignal<TexturePackManifest | null>(null);
   const [qualityTier, setQualityTier] = createSignal<QualityTier>("high");
   const [modifiers, setModifiers] = createSignal<MaterialLayerModifiers>({
-    wetness: 0.08,
-    grime: 0.22,
-    macroVariation: 0.48,
-    normalStrength: 1.25,
+    wetness: 0.06,
+    grime: 0.14,
+    macroVariation: 0.32,
+    normalStrength: 1.15,
     tacGoggles: 0,
   });
   const [physics, setPhysics] = createSignal<PhysicsConfigDto | null>(null);
@@ -223,10 +229,12 @@ export const App: Component = () => {
       onControlSchemeChanged: (scheme) => setControlScheme(scheme),
       onAudioMuteChanged: (muted) =>
         setHud((prev) => ({ ...prev, audioMuted: muted })),
-      onMapChanged: (id, name) => {
+      onMapChanged: (id, name, tpCount) => {
         setActiveMapId(id);
         setActiveMapName(name);
+        setTeleporterCount(tpCount);
       },
+      onMapLoadProgress: (label) => setLoadingLabel(label),
       onSandboxFlagsChanged: (god, fly) => {
         setGodMode(god);
         setNoclip(fly);
@@ -245,16 +253,20 @@ export const App: Component = () => {
         setLoadout(boot.loadout);
         setActiveMapId(boot.activeMapId);
         setActiveMapName(boot.activeMapName);
+        setTeleporterCount(boot.teleporterCount);
         setHud((prev) => ({
           ...prev,
           backendLabel: boot.backend,
           activeMapId: boot.activeMapId,
           activeMapName: boot.activeMapName,
+          teleporterCount: boot.teleporterCount,
           slots: boot.loadout.slots,
         }));
+        setLoadingLabel(null);
         setReady(true);
       })
       .catch((err: unknown) => {
+        setLoadingLabel(null);
         setError(err instanceof Error ? err.message : String(err));
       });
   });
@@ -277,10 +289,25 @@ export const App: Component = () => {
         }}
       />
 
+      {/* Non-blocking Map / Boot Streaming Indicator */}
+      <Show when={loadingLabel() && !error()}>
+        {(msg) => (
+          <div class={ready() ? "map-loading-toast" : "map-loading-screen"}>
+            <div class="map-loading-card">
+              <div class="map-loading-spinner" />
+              <div class="map-loading-text">
+                <strong>UrT HD</strong>
+                <span>{msg()}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+
       <Show when={ready()}>
         <TacticalHud
           hud={hud()}
-          activePackName={activePack()?.name ?? "Citadel Royal"}
+          activePackName={activePack()?.name ?? "Photoreal Scanned PBR"}
           presetName={physics()?.preset_name ?? "UrT 4.3 Authentic"}
           drawerOpen={drawerOpen()}
           armoryOpen={armoryOpen()}
@@ -309,16 +336,18 @@ export const App: Component = () => {
         />
       </Show>
 
-      {/* Maps, God Mode, Modular PBR Packs & Physics Drawer */}
+      {/* Maps, Sandbox, Modular PBR Packs & Physics Drawer */}
       <Show when={ready() && drawerOpen() && physics()}>
         {(cfg) => (
           <ControlDrawer
             activeMapId={activeMapId()}
             activeMapName={activeMapName()}
+            teleporterCount={teleporterCount()}
             mapLoading={mapLoading()}
             mapError={mapError()}
             godMode={godMode()}
             noclip={noclip()}
+            cameraFeedbackEnabled={cameraFeedbackEnabled()}
             posX={hud().posX}
             posY={hud().posY}
             posZ={hud().posZ}
@@ -334,6 +363,10 @@ export const App: Component = () => {
             onLoadCustomBspJson={handleLoadCustomBspJson}
             onToggleGodMode={() => session?.toggleGodMode()}
             onToggleNoclip={() => session?.toggleNoclip()}
+            onChangeCameraFeedback={(enabled) => {
+              setCameraFeedbackEnabled(enabled);
+              session?.setCameraFeedbackEnabled(enabled);
+            }}
             onOpenArmory={openArmory}
             onSelectPack={(id) => session?.selectTexturePack(id)}
             onSelectQuality={(tier) => {
@@ -407,10 +440,10 @@ export const App: Component = () => {
           <div class="play-card">
             <h1>UrT HD — {activeMapName()}</h1>
             <p class="subtitle">
-              Explore the sunlit <strong>Citadel of Saint-Aurelian</strong> enterable castle
-              with <strong>125Hz Rust/WASM UrT 4.3 physics</strong>, 17 weapons, flickering
-              braziers, animated fountain water, <strong>God Mode</strong>, and{" "}
-              <strong>Free-Fly Noclip</strong>.
+              1:1 Official <strong>Urban Terror 4.3.4</strong> compiled BSP maps (Abbey,
+              Casa, Turnpike, Orbital &amp; BST Jumps) with{" "}
+              <strong>125Hz Rust/WASM movement &amp; BVH collision</strong>, baked GI
+              lightmaps, scanned Poly Haven CC0 PBR materials, HDRI skies, and 17 weapons.
             </p>
 
             <div class="controls-grid">
@@ -449,7 +482,7 @@ export const App: Component = () => {
                 <span class="kbd">{isTouchDevice ? "WEP / NEXT" : "B · 1–4 · G"}</span>
               </div>
               <div class="control-item">
-                <span>Maps / 5 PBR Packs / TAC</span>
+                <span>Maps / PBR Packs / TAC</span>
                 <span class="kbd">{isTouchDevice ? "TOP BAR" : "TAB · P · T"}</span>
               </div>
             </div>

@@ -19,8 +19,10 @@ export interface CameraPoseSample {
 /**
  * Competitive FPS camera rig:
  *  - Alpha-interpolates between previous & current 125Hz simulation states for butter-smooth 240Hz+ visuals
- *  - Subtle, crisp movement feedback (powerslide roll, landing spring dip, speed FOV scaling)
- *    while staying 100% decoupled from authoritative simulation math.
+ *  - Defaults to pure Urban Terror 4.3.4 camera parity: rock-steady fixed FOV (`fovBonus = 0`) and
+ *    dead-level horizon (`targetRoll = 0`) during powerslides, strafe-jumps, and wall-jumps so speed
+ *    and movement perception remain 100% honest and undistorted.
+ *  - Optional `cameraFeedbackEnabled` flag (default `false`) enables subtle movement feedback.
  */
 export class FpsCameraRig {
   readonly camera: THREE.PerspectiveCamera;
@@ -29,15 +31,42 @@ export class FpsCameraRig {
   private currentRoll = 0;
   private landingDip = 0;
   private landingDipVel = 0;
+  private cameraFeedbackEnabled = false;
 
-  constructor(aspect: number, baseFov = 100) {
+  constructor(aspect: number, baseFov = 100, cameraFeedbackEnabled = false) {
     this.baseFov = baseFov;
     this.currentFov = baseFov;
+    this.cameraFeedbackEnabled = cameraFeedbackEnabled;
     this.camera = new THREE.PerspectiveCamera(baseFov, aspect, 0.08, 900);
   }
 
   setBaseFov(fov: number): void {
     this.baseFov = Math.max(75, Math.min(120, fov));
+    if (!this.cameraFeedbackEnabled) {
+      this.currentFov = this.baseFov;
+      if (Math.abs(this.camera.fov - this.baseFov) > 1e-4) {
+        this.camera.fov = this.baseFov;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+  }
+
+  setCameraFeedbackEnabled(enabled: boolean): void {
+    this.cameraFeedbackEnabled = enabled;
+    if (!enabled) {
+      this.currentRoll = 0;
+      this.landingDip = 0;
+      this.landingDipVel = 0;
+      this.currentFov = this.baseFov;
+      if (Math.abs(this.camera.fov - this.baseFov) > 1e-4) {
+        this.camera.fov = this.baseFov;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+  }
+
+  isCameraFeedbackEnabled(): boolean {
+    return this.cameraFeedbackEnabled;
   }
 
   resize(width: number, height: number): void {
@@ -54,38 +83,52 @@ export class FpsCameraRig {
     const iz = prev.z + (curr.z - prev.z) * t;
     const ivh = prev.viewHeight + (curr.viewHeight - prev.viewHeight) * t;
 
-    // Trigger subtle landing dip impulse on hard touchdowns
-    if (curr.justLandedSpeed > 180) {
-      const impact = Math.min(1.0, (curr.justLandedSpeed - 180) / 420);
-      this.landingDipVel -= impact * 22.0;
-    }
+    if (this.cameraFeedbackEnabled) {
+      // Optional subtle landing dip spring on hard touchdowns
+      if (curr.justLandedSpeed > 180) {
+        const impact = Math.min(1.0, (curr.justLandedSpeed - 180) / 420);
+        this.landingDipVel -= impact * 16.0;
+      }
 
-    // Critically damped spring for landing dip (in QU)
-    const stiffness = 190.0;
-    const damping = 24.0;
-    this.landingDipVel += (-stiffness * this.landingDip - damping * this.landingDipVel) * dt;
-    this.landingDip += this.landingDipVel * dt;
-    this.landingDip = Math.max(-5.5, Math.min(2.0, this.landingDip));
+      const stiffness = 190.0;
+      const damping = 24.0;
+      this.landingDipVel += (-stiffness * this.landingDip - damping * this.landingDipVel) * dt;
+      this.landingDip += this.landingDipVel * dt;
+      this.landingDip = Math.max(-4.0, Math.min(1.5, this.landingDip));
+    } else {
+      this.landingDip = 0;
+      this.landingDipVel = 0;
+    }
 
     simToRenderPos(ix, iy, iz + ivh + this.landingDip, this.camera.position);
 
-    // Subtle dynamic roll: powerslide leans slightly into slide, gentle strafe lean
-    let targetRoll = -curr.strafeInput * 0.012;
-    if (curr.mode === 2) {
-      targetRoll = -0.055; // Crisp UrT powerslide lean (~3.1°)
-    } else if (curr.justWallJumped) {
-      this.currentRoll += (curr.strafeInput >= 0 ? 1 : -1) * 0.04;
+    // Pure UrT parity: dead-level horizon (targetRoll = 0) unless optional feedback is enabled
+    let targetRoll = 0;
+    if (this.cameraFeedbackEnabled) {
+      targetRoll = -curr.strafeInput * 0.008;
+      if (curr.mode === 2) {
+        targetRoll = -0.025;
+      } else if (curr.justWallJumped) {
+        this.currentRoll += (curr.strafeInput >= 0 ? 1 : -1) * 0.025;
+      }
+      this.currentRoll += (targetRoll - this.currentRoll) * Math.min(1, 14 * dt);
+    } else {
+      this.currentRoll = 0;
     }
-    this.currentRoll += (targetRoll - this.currentRoll) * Math.min(1, 14 * dt);
 
     applySimCameraOrientation(this.camera, curr.yaw, curr.pitch, this.currentRoll);
 
-    // Subtle competitive speed-sense FOV kick above sprint speed (280 -> 600 QU/s)
-    const excessSpeed = Math.max(0, curr.horizontalSpeed - 280);
-    const fovBonus = Math.min(9.0, (excessSpeed / 320) * 9.0);
+    // Pure UrT parity: rock-steady fixed FOV (fovBonus = 0) unless optional feedback is enabled
+    const fovBonus = this.cameraFeedbackEnabled
+      ? Math.min(5.0, (Math.max(0, curr.horizontalSpeed - 300) / 360) * 5.0)
+      : 0;
     const targetFov = this.baseFov + fovBonus;
-    this.currentFov += (targetFov - this.currentFov) * Math.min(1, 10 * dt);
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
+    if (this.cameraFeedbackEnabled) {
+      this.currentFov += (targetFov - this.currentFov) * Math.min(1, 10 * dt);
+    } else {
+      this.currentFov = targetFov;
+    }
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }

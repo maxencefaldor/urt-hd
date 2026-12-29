@@ -121,6 +121,8 @@ export interface EnvironmentLightingPreset {
   fogColor: string;
   fogDensity: number;
   exposure: number;
+  /** Optional equirectangular Radiance HDR (`.hdr`) skybox & PMREM IBL URL (e.g. Poly Haven CC0). */
+  hdriUrl?: string;
 }
 
 export interface TexturePackManifest {

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 export type WeaponId =
   | "lr300"
@@ -60,7 +61,16 @@ export interface ViewmodelUpdateState {
 
 interface WeaponModelParts {
   group: THREE.Group;
-  magazineGroup?: THREE.Group;
+  magazineGroup?: THREE.Object3D;
+  magazineRestY?: number;
+  magazineRestRotX?: number;
+  magazineDropScale?: number;
+  glbLoaded?: boolean;
+  glbTintedMaterials?: Array<{
+    mat: THREE.MeshStandardMaterial;
+    baseColor: THREE.Color;
+    baseEmissive: THREE.Color;
+  }>;
   hipPos: THREE.Vector3;
   hipRot: THREE.Euler;
   adsPos: THREE.Vector3;
@@ -72,6 +82,310 @@ interface WeaponModelParts {
   category: "firearm" | "knife" | "grenade";
   recoilScale: number;
 }
+
+interface GlbMaterialFinish {
+  color: number;
+  roughness: number;
+  metalness: number;
+  envMapIntensity?: number;
+  emissive?: number;
+}
+
+interface WeaponGlbSpec {
+  url: string;
+  /** Desired length along primary weapon axis in meters (barrel -Z for guns, blade +Y for knife/grenades). */
+  targetSpanMeters: number;
+  /** Orientation Euler applied before computing normalized bounds (+X barrel -> -Z forward via +PI/2 Y). */
+  rotation: [number, number, number];
+  /** Optional non-uniform proportion scale applied on top of uniform span scaling (in post-rotation local space). */
+  aspectScale?: [number, number, number];
+  /** Desired Z center offset in meters (shifts receiver/grip toward camera and barrel forward along -Z). */
+  zCenterOffset: number;
+  /** Normalized barrel height inside [box.min.y, box.max.y] for exact muzzle flash & silencer placement (0..1). */
+  muzzleHeightFrac: number;
+  /** Tactical military PBR re-finish per embedded GLB material slot name. */
+  finishes: Record<string, GlbMaterialFinish>;
+  /** Hand rig style cradling the sculpted GLB model. */
+  handStyle: "rifle" | "pistol" | "knife" | "grenade";
+}
+
+const WEAPON_MODELS_BASE_URL = "/models/weapons";
+
+const WEAPON_GLB_SPECS: Record<WeaponId, WeaponGlbSpec> = {
+  lr300: {
+    url: `${WEAPON_MODELS_BASE_URL}/ar_lr300.glb`,
+    targetSpanMeters: 0.66,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.15,
+    muzzleHeightFrac: 0.68,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x3b434d, roughness: 0.34, metalness: 0.82, envMapIntensity: 1.3 },
+      White: { color: 0x6f7884, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.35 },
+      Grey: { color: 0x262b32, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.2 },
+      Black: { color: 0x1a1d22, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.9 },
+    },
+  },
+  m4a1: {
+    url: `${WEAPON_MODELS_BASE_URL}/ar_m4a1.glb`,
+    targetSpanMeters: 0.65,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.15,
+    muzzleHeightFrac: 0.66,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x2c3138, roughness: 0.38, metalness: 0.8, envMapIntensity: 1.25 },
+      White: { color: 0x5c646f, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.3 },
+      Grey: { color: 0x22262c, roughness: 0.42, metalness: 0.78, envMapIntensity: 1.15 },
+      Black: { color: 0x171a1f, roughness: 0.76, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  g36: {
+    url: `${WEAPON_MODELS_BASE_URL}/ar_g36.glb`,
+    targetSpanMeters: 0.68,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.15,
+    muzzleHeightFrac: 0.62,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x2f353c, roughness: 0.58, metalness: 0.16, envMapIntensity: 1.0 },
+      White: { color: 0x4e5661, roughness: 0.32, metalness: 0.84, envMapIntensity: 1.3 },
+      Grey: { color: 0x23272d, roughness: 0.4, metalness: 0.78, envMapIntensity: 1.15 },
+      Black: { color: 0x171a1e, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
+    },
+  },
+  ak103: {
+    url: `${WEAPON_MODELS_BASE_URL}/ar_ak103.glb`,
+    targetSpanMeters: 0.69,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.15,
+    muzzleHeightFrac: 0.66,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x623b21, roughness: 0.54, metalness: 0.06, envMapIntensity: 0.95 },
+      White: { color: 0x3e444c, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.3 },
+      Grey: { color: 0x24282e, roughness: 0.4, metalness: 0.84, envMapIntensity: 1.2 },
+      Black: { color: 0x191b1f, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  hk69: {
+    url: `${WEAPON_MODELS_BASE_URL}/launcher_hk69.glb`,
+    targetSpanMeters: 0.5,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.08,
+    muzzleHeightFrac: 0.64,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x3d463e, roughness: 0.38, metalness: 0.72, envMapIntensity: 1.2 },
+      White: { color: 0x77808b, roughness: 0.26, metalness: 0.88, envMapIntensity: 1.35 },
+      Grey: { color: 0x25292f, roughness: 0.4, metalness: 0.82, envMapIntensity: 1.15 },
+      Black: { color: 0x181b1f, roughness: 0.76, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  mp5k: {
+    url: `${WEAPON_MODELS_BASE_URL}/smg_mp5k.glb`,
+    targetSpanMeters: 0.4,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.06,
+    muzzleHeightFrac: 0.7,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x292f37, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.3 },
+      White: { color: 0x67707c, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.35 },
+      Grey: { color: 0x20242a, roughness: 0.38, metalness: 0.82, envMapIntensity: 1.2 },
+      Black: { color: 0x171a1e, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  ump45: {
+    url: `${WEAPON_MODELS_BASE_URL}/smg_ump45.glb`,
+    targetSpanMeters: 0.52,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.09,
+    muzzleHeightFrac: 0.68,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x353b42, roughness: 0.62, metalness: 0.16, envMapIntensity: 1.0 },
+      White: { color: 0x636c77, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.3 },
+      Grey: { color: 0x24282e, roughness: 0.38, metalness: 0.82, envMapIntensity: 1.2 },
+      Black: { color: 0x181b1f, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  p90: {
+    url: `${WEAPON_MODELS_BASE_URL}/smg_ump45.glb`,
+    targetSpanMeters: 0.45,
+    rotation: [0, Math.PI / 2, 0],
+    aspectScale: [1.14, 0.94, 0.9],
+    zCenterOffset: -0.07,
+    muzzleHeightFrac: 0.64,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x6e634f, roughness: 0.56, metalness: 0.12, envMapIntensity: 1.0 },
+      White: { color: 0x4b535e, roughness: 0.32, metalness: 0.82, envMapIntensity: 1.25 },
+      Grey: { color: 0x252930, roughness: 0.4, metalness: 0.78, envMapIntensity: 1.15 },
+      Black: { color: 0x1b1e23, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  mac11: {
+    url: `${WEAPON_MODELS_BASE_URL}/smg_mp5k.glb`,
+    targetSpanMeters: 0.32,
+    rotation: [0, Math.PI / 2, 0],
+    aspectScale: [0.95, 0.92, 0.88],
+    zCenterOffset: -0.03,
+    muzzleHeightFrac: 0.72,
+    handStyle: "pistol",
+    finishes: {
+      Main: { color: 0x3b4047, roughness: 0.42, metalness: 0.82, envMapIntensity: 1.2 },
+      White: { color: 0x7b838e, roughness: 0.28, metalness: 0.9, envMapIntensity: 1.35 },
+      Grey: { color: 0x262a30, roughness: 0.4, metalness: 0.84, envMapIntensity: 1.2 },
+      Black: { color: 0x171a1f, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  sr8: {
+    url: `${WEAPON_MODELS_BASE_URL}/sniper_sr8.glb`,
+    targetSpanMeters: 0.84,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.2,
+    muzzleHeightFrac: 0.62,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x3f4c37, roughness: 0.62, metalness: 0.1, envMapIntensity: 0.95 },
+      White: { color: 0x858f9b, roughness: 0.22, metalness: 0.92, envMapIntensity: 1.4 },
+      Grey: { color: 0x23282e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.25 },
+      Black: { color: 0x171a1f, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
+    },
+  },
+  psg1: {
+    url: `${WEAPON_MODELS_BASE_URL}/sniper_psg1.glb`,
+    targetSpanMeters: 0.86,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.2,
+    muzzleHeightFrac: 0.62,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x2b3037, roughness: 0.36, metalness: 0.76, envMapIntensity: 1.25 },
+      White: { color: 0x626b77, roughness: 0.25, metalness: 0.9, envMapIntensity: 1.38 },
+      Grey: { color: 0x1f2329, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.2 },
+      Black: { color: 0x16191d, roughness: 0.7, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  spas12: {
+    url: `${WEAPON_MODELS_BASE_URL}/shotgun_spas12.glb`,
+    targetSpanMeters: 0.72,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.17,
+    muzzleHeightFrac: 0.76,
+    handStyle: "rifle",
+    finishes: {
+      Metal: { color: 0x343a42, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.35 },
+      DarkMetal: { color: 0x20242a, roughness: 0.38, metalness: 0.88, envMapIntensity: 1.25 },
+      Black: { color: 0x191c20, roughness: 0.68, metalness: 0.14, envMapIntensity: 0.95 },
+      Wood: { color: 0x22262b, roughness: 0.68, metalness: 0.1, envMapIntensity: 0.95 },
+    },
+  },
+  negev: {
+    url: `${WEAPON_MODELS_BASE_URL}/lmg_negev.glb`,
+    targetSpanMeters: 0.76,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.18,
+    muzzleHeightFrac: 0.66,
+    handStyle: "rifle",
+    finishes: {
+      Main: { color: 0x434f3a, roughness: 0.6, metalness: 0.16, envMapIntensity: 1.0 },
+      White: { color: 0x5c6570, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.35 },
+      Grey: { color: 0x252a30, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.25 },
+      Black: { color: 0x1a1d21, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+    },
+  },
+  beretta: {
+    url: `${WEAPON_MODELS_BASE_URL}/pistol_beretta.glb`,
+    targetSpanMeters: 0.25,
+    rotation: [0, Math.PI / 2, 0],
+    zCenterOffset: -0.02,
+    muzzleHeightFrac: 0.76,
+    handStyle: "pistol",
+    finishes: {
+      Metal: { color: 0x2c323b, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.35 },
+      DarkMetal: { color: 0x1e2228, roughness: 0.36, metalness: 0.84, envMapIntensity: 1.25 },
+      Black: { color: 0x1a1d22, roughness: 0.66, metalness: 0.14, envMapIntensity: 0.95 },
+      Black2: { color: 0x14171b, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
+      DarkWood: { color: 0x22252a, roughness: 0.76, metalness: 0.06, envMapIntensity: 0.85 },
+    },
+  },
+  deagle: {
+    url: `${WEAPON_MODELS_BASE_URL}/pistol_deagle.glb`,
+    targetSpanMeters: 0.29,
+    rotation: [0, Math.PI / 2, 0],
+    aspectScale: [1.08, 1.06, 1.05],
+    zCenterOffset: -0.04,
+    muzzleHeightFrac: 0.76,
+    handStyle: "pistol",
+    finishes: {
+      Metal: { color: 0xc2cbd4, roughness: 0.18, metalness: 0.95, envMapIntensity: 1.55 },
+      LightMetal: { color: 0xd4dce4, roughness: 0.15, metalness: 0.96, envMapIntensity: 1.6 },
+      Black: { color: 0x23272e, roughness: 0.44, metalness: 0.76, envMapIntensity: 1.15 },
+      Wood: { color: 0x1d2024, roughness: 0.78, metalness: 0.06, envMapIntensity: 0.85 },
+    },
+  },
+  glock18: {
+    url: `${WEAPON_MODELS_BASE_URL}/pistol_beretta.glb`,
+    targetSpanMeters: 0.24,
+    rotation: [0, Math.PI / 2, 0],
+    aspectScale: [1.02, 0.96, 0.96],
+    zCenterOffset: -0.02,
+    muzzleHeightFrac: 0.76,
+    handStyle: "pistol",
+    finishes: {
+      Metal: { color: 0x22262c, roughness: 0.36, metalness: 0.82, envMapIntensity: 1.25 },
+      DarkMetal: { color: 0x3b3f45, roughness: 0.68, metalness: 0.1, envMapIntensity: 0.95 },
+      Black: { color: 0x1b1e23, roughness: 0.7, metalness: 0.08, envMapIntensity: 0.9 },
+      Black2: { color: 0x15181c, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
+      DarkWood: { color: 0x383c42, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.9 },
+    },
+  },
+  knife: {
+    url: `${WEAPON_MODELS_BASE_URL}/knife_tactical.glb`,
+    targetSpanMeters: 0.29,
+    rotation: [0.42, -0.18, 0.26],
+    zCenterOffset: -0.01,
+    muzzleHeightFrac: 0.9,
+    handStyle: "knife",
+    finishes: {
+      LightGrey: { color: 0xc4ccd6, roughness: 0.2, metalness: 0.94, envMapIntensity: 1.55 },
+      Grey: { color: 0x525a64, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.35 },
+      DarkWood: { color: 0x23262c, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.9 },
+      Yellow: { color: 0x3d444e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.25 },
+    },
+  },
+  he_grenade: {
+    url: `${WEAPON_MODELS_BASE_URL}/grenade_frag.glb`,
+    targetSpanMeters: 0.115,
+    rotation: [0, 0, 0],
+    zCenterOffset: 0.0,
+    muzzleHeightFrac: 0.5,
+    handStyle: "grenade",
+    finishes: {
+      Main: { color: 0x45543c, roughness: 0.6, metalness: 0.16, envMapIntensity: 1.0 },
+      White: { color: 0xe3b82d, roughness: 0.42, metalness: 0.22, envMapIntensity: 1.1 },
+      Grey: { color: 0x4c545e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.3 },
+      Black: { color: 0x20242a, roughness: 0.52, metalness: 0.55, envMapIntensity: 1.1 },
+    },
+  },
+  smoke_grenade: {
+    url: `${WEAPON_MODELS_BASE_URL}/grenade_frag.glb`,
+    targetSpanMeters: 0.14,
+    rotation: [0, 0, 0],
+    aspectScale: [0.85, 1.15, 0.85],
+    zCenterOffset: 0.0,
+    muzzleHeightFrac: 0.5,
+    handStyle: "grenade",
+    finishes: {
+      Main: { color: 0x3a4149, roughness: 0.52, metalness: 0.38, envMapIntensity: 1.1 },
+      White: { color: 0x38bae0, roughness: 0.42, metalness: 0.22, envMapIntensity: 1.1 },
+      Grey: { color: 0x7b848f, roughness: 0.28, metalness: 0.86, envMapIntensity: 1.35 },
+      Black: { color: 0x1e2228, roughness: 0.54, metalness: 0.5, envMapIntensity: 1.1 },
+    },
+  },
+};
 
 interface SharedMaterials {
   gunmetal: THREE.MeshStandardMaterial;
@@ -220,6 +534,11 @@ export class WeaponViewmodelRig {
 
   private readonly mats: SharedMaterials;
   private readonly weaponCache = new Map<WeaponId, WeaponModelParts>();
+  private readonly gltfLoader = new GLTFLoader();
+  private readonly glbTemplatePromises = new Map<string, Promise<THREE.Group | null>>();
+  private readonly glbTemplates = new Set<THREE.Group>();
+  private readonly glbPendingWeapons = new Set<WeaponId>();
+  private disposed = false;
   private activeWeaponId: WeaponId = "lr300";
   private activeParts: WeaponModelParts;
 
@@ -362,15 +681,26 @@ export class WeaponViewmodelRig {
     this.muzzleFlashMat.color.setHex(this.muzzleSilenced ? 0x99bbcc : 0xffd27a);
   }
 
-  /** Updates subtle night-vision green tint on viewmodel materials when Tac Goggles are active. */
+  /** Updates subtle night-vision green tint on viewmodel materials (procedural + loaded GLBs) when Tac Goggles are active. */
   setTacGoggles(amount: number): void {
     const clamped = Math.max(0, Math.min(1, amount));
     if (Math.abs(clamped - this.tacGoggles) < 1e-4) return;
     this.tacGoggles = clamped;
+    this.applyTacGogglesTint(clamped);
+  }
+
+  private applyTacGogglesTint(clamped: number): void {
     const nvgTint = new THREE.Color(0x28c982);
     for (const entry of this.mats.allTinted) {
       entry.mat.color.copy(entry.baseColor).lerp(nvgTint, clamped * 0.42);
       entry.mat.emissive.copy(entry.baseEmissive).lerp(nvgTint, clamped * 0.12);
+    }
+    for (const parts of this.weaponCache.values()) {
+      if (!parts.glbTintedMaterials) continue;
+      for (const entry of parts.glbTintedMaterials) {
+        entry.mat.color.copy(entry.baseColor).lerp(nvgTint, clamped * 0.42);
+        entry.mat.emissive.copy(entry.baseEmissive).lerp(nvgTint, clamped * 0.12);
+      }
     }
   }
 
@@ -560,8 +890,11 @@ export class WeaponViewmodelRig {
     this.recoilPivot.position.set(0, 0, this.recoilZ);
     this.recoilPivot.rotation.set(this.recoilPitch, this.recoilYaw, this.recoilRoll);
 
-    // Animate magazine drop-and-insert during reload
+    // Animate magazine drop-and-insert during reload (works on both real GLB magazine nodes & fallback)
     if (this.activeParts.magazineGroup) {
+      const restY = this.activeParts.magazineRestY ?? 0;
+      const restRx = this.activeParts.magazineRestRotX ?? 0;
+      const dropScale = this.activeParts.magazineDropScale ?? 0.14;
       if (this.reloadLerp > 0.02) {
         // Pull down cleanly between 0.15..0.55, snap back in 0.55..0.85
         const p = this.reloadInternalPhase;
@@ -570,11 +903,11 @@ export class WeaponViewmodelRig {
           const mid = (p - 0.12) / 0.73;
           drop = Math.sin(mid * Math.PI);
         }
-        this.activeParts.magazineGroup.position.y = -0.14 * drop * this.reloadLerp;
-        this.activeParts.magazineGroup.rotation.x = 0.25 * drop * this.reloadLerp;
+        this.activeParts.magazineGroup.position.y = restY - dropScale * drop * this.reloadLerp;
+        this.activeParts.magazineGroup.rotation.x = restRx + 0.25 * drop * this.reloadLerp;
       } else {
-        this.activeParts.magazineGroup.position.y = 0;
-        this.activeParts.magazineGroup.rotation.x = 0;
+        this.activeParts.magazineGroup.position.y = restY;
+        this.activeParts.magazineGroup.rotation.x = restRx;
       }
     }
 
@@ -605,23 +938,43 @@ export class WeaponViewmodelRig {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.root.removeFromParent();
     this.muzzleFlashLight.removeFromParent();
-    const disposeObject = (obj: THREE.Object3D) => {
+    const disposedGeometries = new Set<THREE.BufferGeometry>();
+    const disposeGeos = (obj: THREE.Object3D) => {
       obj.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
+        if (child instanceof THREE.Mesh && !disposedGeometries.has(child.geometry)) {
+          disposedGeometries.add(child.geometry);
           child.geometry.dispose();
         }
       });
     };
     for (const parts of this.weaponCache.values()) {
-      disposeObject(parts.group);
+      disposeGeos(parts.group);
+      if (parts.glbTintedMaterials) {
+        for (const entry of parts.glbTintedMaterials) {
+          entry.mat.dispose();
+        }
+      }
     }
+    for (const tpl of this.glbTemplates) {
+      disposeGeos(tpl);
+      tpl.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const mat of mats) mat.dispose();
+        }
+      });
+    }
+    this.glbTemplates.clear();
+    this.glbTemplatePromises.clear();
+    this.glbPendingWeapons.clear();
     this.weaponCache.clear();
-    disposeObject(this.silencerGroup);
-    disposeObject(this.laserGroup);
-    disposeObject(this.muzzleFlashGroup);
-    disposeObject(this.bandageRig);
+    disposeGeos(this.silencerGroup);
+    disposeGeos(this.laserGroup);
+    disposeGeos(this.muzzleFlashGroup);
+    disposeGeos(this.bandageRig);
 
     for (const entry of this.mats.allTinted) {
       entry.mat.dispose();
@@ -792,10 +1145,204 @@ export class WeaponViewmodelRig {
 
   private getOrBuildWeapon(id: WeaponId): WeaponModelParts {
     const cached = this.weaponCache.get(id);
-    if (cached) return cached;
+    if (cached) {
+      if (!cached.glbLoaded && !this.glbPendingWeapons.has(id)) {
+        void this.upgradeWeaponWithGlb(id, cached);
+      }
+      return cached;
+    }
+    // Instant 0ms fallback while the real sculpted CC0 .glb streams in (<15ms from /models/weapons/)
     const built = this.buildWeaponBlueprint(id);
     this.weaponCache.set(id, built);
+    void this.upgradeWeaponWithGlb(id, built);
     return built;
+  }
+
+  private loadGlbTemplate(url: string): Promise<THREE.Group | null> {
+    const existing = this.glbTemplatePromises.get(url);
+    if (existing) return existing;
+
+    // Skip network load cleanly in non-browser headless environments
+    if (typeof window === "undefined" || typeof fetch === "undefined") {
+      const resolved = Promise.resolve(null);
+      this.glbTemplatePromises.set(url, resolved);
+      return resolved;
+    }
+
+    const promise = this.gltfLoader
+      .loadAsync(url)
+      .then((gltf) => {
+        if (this.disposed) {
+          gltf.scene.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.geometry.dispose();
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              for (const m of mats) m.dispose();
+            }
+          });
+          return null;
+        }
+        this.glbTemplates.add(gltf.scene);
+        return gltf.scene;
+      })
+      .catch(() => null);
+
+    this.glbTemplatePromises.set(url, promise);
+    return promise;
+  }
+
+  private async upgradeWeaponWithGlb(id: WeaponId, parts: WeaponModelParts): Promise<void> {
+    if (parts.glbLoaded || this.glbPendingWeapons.has(id)) return;
+    const spec = WEAPON_GLB_SPECS[id];
+    if (!spec) return;
+
+    this.glbPendingWeapons.add(id);
+    try {
+      const template = await this.loadGlbTemplate(spec.url);
+      if (!template || this.disposed) return;
+
+      const modelClone = template.clone(true);
+      const glbTinted: NonNullable<WeaponModelParts["glbTintedMaterials"]> = [];
+      let foundMagazineNode: THREE.Object3D | undefined;
+
+      // Apply realistic military PBR finishes (reacting cleanly to HDRI IBL reflections)
+      modelClone.traverse((child) => {
+        if (!foundMagazineNode && /mag/i.test(child.name)) {
+          foundMagazineNode = child;
+        }
+        if (!(child instanceof THREE.Mesh)) return;
+        child.castShadow = false;
+        child.receiveShadow = false;
+
+        const applyFinish = (orig: THREE.Material): THREE.Material => {
+          const clonedMat = orig.clone();
+          if (clonedMat instanceof THREE.MeshStandardMaterial) {
+            const finish = spec.finishes[orig.name];
+            if (finish) {
+              clonedMat.color.setHex(finish.color);
+              clonedMat.roughness = finish.roughness;
+              clonedMat.metalness = finish.metalness;
+              clonedMat.envMapIntensity = finish.envMapIntensity ?? 1.25;
+              if (finish.emissive !== undefined) {
+                clonedMat.emissive.setHex(finish.emissive);
+              }
+            } else {
+              // Ensure even unmapped sub-materials respond crisply to HDRI IBL
+              clonedMat.roughness = Math.min(0.82, Math.max(0.24, clonedMat.roughness));
+              clonedMat.envMapIntensity = 1.2;
+            }
+            clonedMat.needsUpdate = true;
+            glbTinted.push({
+              mat: clonedMat,
+              baseColor: clonedMat.color.clone(),
+              baseEmissive: clonedMat.emissive.clone(),
+            });
+          }
+          return clonedMat;
+        };
+
+        child.material = Array.isArray(child.material)
+          ? child.material.map(applyFinish)
+          : applyFinish(child.material);
+      });
+
+      // Orient model (+X barrel -> -Z forward, +Y sights -> +Y up) and compute exact bounding box
+      const orientPivot = new THREE.Group();
+      orientPivot.name = `GlbWeapon_${id}`;
+      const inner = new THREE.Group();
+      inner.rotation.set(spec.rotation[0], spec.rotation[1], spec.rotation[2]);
+      inner.add(modelClone);
+      orientPivot.add(inner);
+      orientPivot.updateMatrixWorld(true);
+
+      const rawBox = new THREE.Box3().setFromObject(orientPivot);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      const primarySpan =
+        parts.category === "firearm"
+          ? Math.max(1e-4, rawSize.z)
+          : Math.max(1e-4, Math.max(rawSize.x, rawSize.y, rawSize.z));
+      const uniformScale = spec.targetSpanMeters / primarySpan;
+      const sx = uniformScale * (spec.aspectScale?.[0] ?? 1);
+      const sy = uniformScale * (spec.aspectScale?.[1] ?? 1);
+      const sz = uniformScale * (spec.aspectScale?.[2] ?? 1);
+      orientPivot.scale.set(sx, sy, sz);
+      orientPivot.updateMatrixWorld(true);
+
+      // Center cleanly in X/Y and shift Z so grip sits at right hand & barrel projects forward down -Z
+      const scaledBox = new THREE.Box3().setFromObject(orientPivot);
+      const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+      orientPivot.position.set(
+        -scaledCenter.x,
+        -scaledCenter.y + (parts.category === "firearm" ? 0.015 : 0.02),
+        -scaledCenter.z + spec.zCenterOffset,
+      );
+      orientPivot.updateMatrixWorld(true);
+
+      const finalBox = new THREE.Box3().setFromObject(orientPivot);
+      const finalSize = finalBox.getSize(new THREE.Vector3());
+
+      // Dispose temporary procedural fallback geometries before mounting the real sculpted GLB
+      const fallbackGeos = new Set<THREE.BufferGeometry>();
+      parts.group.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          fallbackGeos.add(child.geometry);
+        }
+      });
+      parts.group.clear();
+      for (const g of fallbackGeos) g.dispose();
+
+      parts.group.add(orientPivot);
+
+      // Add subtle gloved hands positioned naturally to the sculpted GLB's grip & handguard
+      if (spec.handStyle === "rifle") {
+        const foreZ = Math.min(-0.1, finalBox.min.z + finalSize.z * 0.42);
+        const foreY = Math.max(-0.068, finalBox.min.y + finalSize.y * 0.25);
+        addHandsRifle(parts.group, this.mats, foreZ, foreY);
+      } else if (spec.handStyle === "pistol") {
+        addHandsPistol(parts.group, this.mats);
+      } else if (spec.handStyle === "knife") {
+        addBox(parts.group, 0.048, 0.058, 0.06, -0.006, -0.058, 0.036, this.mats.glove, 0.35, 0, 0.22);
+        addCyl(parts.group, 0.032, 0.038, 0.22, 0.045, -0.132, 0.145, this.mats.sleeve, Math.PI / 2 + 0.4, 0, -0.25, 10);
+      } else {
+        addBox(parts.group, 0.05, 0.054, 0.056, 0.012, -0.048, 0.018, this.mats.glove, 0.18, 0, -0.1);
+        addCyl(parts.group, 0.032, 0.038, 0.22, 0.062, -0.128, 0.13, this.mats.sleeve, Math.PI / 2 + 0.36, 0, -0.32, 10);
+      }
+
+      // Compute exact muzzle flash, silencer, laser rail, and ADS iron-sight alignment from real GLB bounds
+      if (parts.category === "firearm") {
+        const muzzleY = THREE.MathUtils.lerp(finalBox.min.y, finalBox.max.y, spec.muzzleHeightFrac);
+        parts.muzzlePos.set(0, muzzleY, finalBox.min.z - 0.008);
+        parts.laserPos.set(
+          Math.max(0.022, finalSize.x * 0.52 + 0.008),
+          muzzleY - 0.006,
+          finalBox.min.z + finalSize.z * 0.32,
+        );
+        // Align top rail/sights dead-center on camera crosshair during ADS
+        parts.adsPos.set(0, -(finalBox.max.y - 0.004), parts.adsPos.z);
+      }
+
+      // Hook up real sculpted GLB magazine mesh for reload drop-and-insert animation!
+      if (foundMagazineNode) {
+        parts.magazineGroup = foundMagazineNode;
+        parts.magazineRestY = foundMagazineNode.position.y;
+        parts.magazineRestRotX = foundMagazineNode.rotation.x;
+        parts.magazineDropScale = 0.14 / Math.max(0.01, sy);
+      } else {
+        parts.magazineGroup = undefined;
+      }
+
+      parts.glbTintedMaterials = glbTinted;
+      parts.glbLoaded = true;
+
+      if (this.tacGoggles > 1e-4) {
+        this.applyTacGogglesTint(this.tacGoggles);
+      }
+      if (this.activeWeaponId === id) {
+        this.syncAttachmentAnchors();
+      }
+    } finally {
+      this.glbPendingWeapons.delete(id);
+    }
   }
 
   private buildWeaponBlueprint(id: WeaponId): WeaponModelParts {

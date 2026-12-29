@@ -1,10 +1,13 @@
+use crate::lightmap::PackedLightmapAtlas;
 use crate::material::{
     is_invisible_render_shader, is_tool_shader, map_shader_to_semantic_material,
     q3_flags_to_sim_flags,
 };
 use serde::{Deserialize, Serialize};
-use sim_core::{surface_flags, Aabb, BrushRenderShape, ConvexBrush, Plane, Vec3};
-use std::collections::{BTreeMap, HashMap};
+use sim_core::{
+    surface_flags, Aabb, BrushRenderShape, CollisionWorld, ConvexBrush, PhysicsConfig, Plane, Vec3,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 /// Little-endian magic bytes `"IBSP"` (`0x50534249`).
@@ -269,6 +272,7 @@ pub struct IbspFile {
     pub vertices: Vec<BspVertex>,
     pub meshverts: Vec<i32>,
     pub faces: Vec<BspFace>,
+    pub lightmaps: Vec<u8>,
     pub lightmap_count: usize,
     pub lightmaps_byte_len: usize,
 }
@@ -304,6 +308,8 @@ pub struct BspTriggerHurt {
 /// Positions and normals are pre-converted using the exact orientation-preserving
 /// right-handed transform from Quake Z-up QU to Three.js Y-up meters (`x/32, z/32, -y/32`),
 /// with counter-clockwise (CCW) front-facing indices ready for zero-copy `BufferGeometry` upload.
+/// `lightmap_uvs` provides secondary `uv1` coordinates mapped directly into `LoadedBspMap`'s
+/// packed lightmap PNG atlas (Three.js `flipY = true` convention, `0.5px` inset clamped).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BspMaterialMesh {
     pub semantic_material_id: String,
@@ -311,6 +317,8 @@ pub struct BspMaterialMesh {
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
     pub uvs: Vec<f32>,
+    #[serde(default)]
+    pub lightmap_uvs: Vec<f32>,
     pub indices: Vec<u32>,
 }
 
@@ -333,6 +341,8 @@ pub struct BspLoadStats {
     pub total_vertices: usize,
     pub total_triangles: usize,
     pub lightmap_count: usize,
+    #[serde(default)]
+    pub lightmap_used_pages: usize,
     pub spawn_count: usize,
     pub teleporter_count: usize,
     pub hurt_trigger_count: usize,
@@ -347,6 +357,14 @@ pub struct LoadedBspMap {
     pub spawns: Vec<BspSpawnPoint>,
     pub collision_brushes: Vec<ConvexBrush>,
     pub render_meshes: Vec<BspMaterialMesh>,
+    #[serde(default)]
+    pub shader_names: Vec<String>,
+    #[serde(default)]
+    pub lightmap_atlas_png_b64: String,
+    #[serde(default)]
+    pub lightmap_atlas_width: u32,
+    #[serde(default)]
+    pub lightmap_atlas_height: u32,
     pub teleporters: Vec<BspTeleporter>,
     pub hurt_triggers: Vec<BspTriggerHurt>,
     pub worldspawn: BTreeMap<String, String>,
@@ -754,8 +772,10 @@ impl IbspFile {
         }
 
         // Lump 14: Lightmaps (128x128x3 RGB pages)
-        let lm_len = lumps[LUMP_LIGHTMAPS].length;
+        let lm_slice = lump_slice(data, &lumps, LUMP_LIGHTMAPS);
+        let lm_len = lm_slice.len();
         let lightmap_count = checked_elem_count(LUMP_LIGHTMAPS, lm_len, LIGHTMAP_BYTES)?;
+        let lightmaps = lm_slice.to_vec();
 
         Ok(Self {
             lumps,
@@ -769,6 +789,7 @@ impl IbspFile {
             vertices,
             meshverts,
             faces,
+            lightmaps,
             lightmap_count,
             lightmaps_byte_len: lm_len,
         })
@@ -913,7 +934,8 @@ impl IbspFile {
         }
         stats.collision_brushes = collision_brushes.len();
 
-        // 3. Extract renderable static triangle meshes grouped by `(semantic_material_id, shader_name)`.
+        // 3. Collect used Lump 14 lightmap pages from visible Model *0 faces and pack a single
+        //    overbright-scaled PNG atlas (with a dedicated white [255,255,255] tile for lm_num < 0).
         let (surf_start, surf_end) = checked_range(
             "model0.surfaces",
             model0.first_surface,
@@ -922,6 +944,24 @@ impl IbspFile {
         )?;
         stats.faces_total = surf_end - surf_start;
 
+        let mut referenced_lm_nums = Vec::with_capacity(stats.faces_total);
+        for face_idx in surf_start..surf_end {
+            let face = self.faces[face_idx];
+            let shader = self.get_shader(face.shader_num)?;
+            if is_invisible_render_shader(&shader.name, shader.surface_flags) {
+                continue;
+            }
+            if matches!(
+                face.surface_type,
+                FACE_TYPE_POLYGON | FACE_TYPE_MESH | FACE_TYPE_PATCH
+            ) {
+                referenced_lm_nums.push(face.lightmap_num);
+            }
+        }
+        let lightmap_atlas = PackedLightmapAtlas::build(&self.lightmaps, referenced_lm_nums);
+        stats.lightmap_used_pages = lightmap_atlas.used_page_count;
+
+        // 4. Extract renderable static triangle meshes grouped by `(semantic_material_id, shader_name)`.
         let mut mesh_builders: BTreeMap<(String, String), MeshBuilder> = BTreeMap::new();
         let patch_subdiv = options.patch_subdivisions.max(1);
 
@@ -941,17 +981,17 @@ impl IbspFile {
             match face.surface_type {
                 FACE_TYPE_POLYGON => {
                     let builder = mesh_builders.entry(key).or_default();
-                    self.emit_indexed_face(face, builder)?;
+                    self.emit_indexed_face(face, &lightmap_atlas, builder)?;
                     stats.polygon_faces += 1;
                 }
                 FACE_TYPE_MESH => {
                     let builder = mesh_builders.entry(key).or_default();
-                    self.emit_indexed_face(face, builder)?;
+                    self.emit_indexed_face(face, &lightmap_atlas, builder)?;
                     stats.mesh_faces += 1;
                 }
                 FACE_TYPE_PATCH => {
                     let builder = mesh_builders.entry(key).or_default();
-                    self.emit_bezier_patch(face, patch_subdiv, builder)?;
+                    self.emit_bezier_patch(face, patch_subdiv, &lightmap_atlas, builder)?;
                     stats.patch_faces += 1;
                 }
                 FACE_TYPE_FLARE => {
@@ -964,41 +1004,33 @@ impl IbspFile {
         }
 
         let mut render_meshes = Vec::with_capacity(mesh_builders.len());
+        let mut shader_name_set = BTreeSet::new();
         for ((semantic_material_id, shader_name), builder) in mesh_builders {
             if builder.indices.is_empty() {
                 continue;
             }
             stats.total_vertices += builder.positions.len() / 3;
             stats.total_triangles += builder.indices.len() / 3;
+            shader_name_set.insert(shader_name.clone());
             render_meshes.push(BspMaterialMesh {
                 semantic_material_id,
                 shader_name,
                 positions: builder.positions,
                 normals: builder.normals,
                 uvs: builder.uvs,
+                lightmap_uvs: builder.lightmap_uvs,
                 indices: builder.indices,
             });
         }
+        let shader_names: Vec<String> = shader_name_set.into_iter().collect();
         stats.render_mesh_batches = render_meshes.len();
         stats.spawn_count = spawns.len();
         stats.teleporter_count = teleporters.len();
         stats.hurt_trigger_count = hurt_triggers.len();
 
-        // Pick primary spawn: `info_player_start` -> `info_player_deathmatch` -> any spawn -> fallback.
-        let primary_spawn = spawns
-            .iter()
-            .find(|s| s.classname.eq_ignore_ascii_case("info_player_start"))
-            .or_else(|| {
-                spawns
-                    .iter()
-                    .find(|s| s.classname.eq_ignore_ascii_case("info_player_deathmatch"))
-            })
-            .or_else(|| spawns.first());
-
-        let (spawn_pos, spawn_yaw) = match primary_spawn {
-            Some(s) => (s.pos, s.yaw),
-            None => (Vec3::new(0.0, 0.0, 28.0), 0.0),
-        };
+        // Pick primary spawn: prioritize `info_player_start` -> `info_player_deathmatch` -> any spawn,
+        // preferring a spawn verified non-solid with walkable floor beneath it in CollisionWorld.
+        let (spawn_pos, spawn_yaw) = select_primary_spawn(&spawns, &collision_brushes);
 
         let map_name = fallback_name.to_string();
 
@@ -1009,6 +1041,10 @@ impl IbspFile {
             spawns,
             collision_brushes,
             render_meshes,
+            shader_names,
+            lightmap_atlas_png_b64: lightmap_atlas.png_b64,
+            lightmap_atlas_width: lightmap_atlas.width,
+            lightmap_atlas_height: lightmap_atlas.height,
             teleporters,
             hurt_triggers,
             worldspawn,
@@ -1164,7 +1200,12 @@ impl IbspFile {
         }))
     }
 
-    fn emit_indexed_face(&self, face: BspFace, out: &mut MeshBuilder) -> Result<(), BspError> {
+    fn emit_indexed_face(
+        &self,
+        face: BspFace,
+        lightmap_atlas: &PackedLightmapAtlas,
+        out: &mut MeshBuilder,
+    ) -> Result<(), BspError> {
         if face.num_verts <= 0 || face.num_indexes < 3 {
             return Ok(());
         }
@@ -1189,7 +1230,8 @@ impl IbspFile {
 
         for v in &self.vertices[v_start..v_end] {
             let n = sanitize_normal(v.normal, face_normal_fallback);
-            out.push_q3_vertex(v.xyz, n, v.st);
+            let lm_uv = lightmap_atlas.map_uv(face.lightmap_num, v.lightmap);
+            out.push_q3_vertex(v.xyz, n, v.st, lm_uv);
         }
 
         // Convert Quake III CW meshverts triangles `(i0, i1, i2)` to Three.js CCW `(i0, i2, i1)`.
@@ -1225,6 +1267,7 @@ impl IbspFile {
         &self,
         face: BspFace,
         subdiv: usize,
+        lightmap_atlas: &PackedLightmapAtlas,
         out: &mut MeshBuilder,
     ) -> Result<(), BspError> {
         if face.patch_width < 3 || face.patch_height < 3 {
@@ -1278,8 +1321,9 @@ impl IbspFile {
                 let local_x = gx - px * subdiv;
                 let u = (local_x as f32) / (subdiv as f32);
 
-                let (pos, normal, st) = eval_biquadratic_patch(ctrl, w, px, py, u, v);
-                out.push_q3_vertex(pos, normal, st);
+                let (pos, normal, st, lm) = eval_biquadratic_patch(ctrl, w, px, py, u, v);
+                let atlas_lm_uv = lightmap_atlas.map_uv(face.lightmap_num, lm);
+                out.push_q3_vertex(pos, normal, st, atlas_lm_uv);
             }
         }
 
@@ -1343,7 +1387,7 @@ fn eval_biquadratic_patch(
     py: usize,
     u: f32,
     v: f32,
-) -> ([f32; 3], [f32; 3], [f32; 2]) {
+) -> ([f32; 3], [f32; 3], [f32; 2], [f32; 2]) {
     let bu = bernstein_quad(u);
     let bv = bernstein_quad(v);
     let dbu = bernstein_quad_deriv(u);
@@ -1352,6 +1396,7 @@ fn eval_biquadratic_patch(
     let mut pos = [0.0f32; 3];
     let mut norm = [0.0f32; 3];
     let mut st = [0.0f32; 2];
+    let mut lm = [0.0f32; 2];
     let mut dp_du = [0.0f32; 3];
     let mut dp_dv = [0.0f32; 3];
 
@@ -1371,6 +1416,8 @@ fn eval_biquadratic_patch(
             }
             st[0] += w * cp.st[0];
             st[1] += w * cp.st[1];
+            lm[0] += w * cp.lightmap[0];
+            lm[1] += w * cp.lightmap[1];
         }
     }
 
@@ -1396,7 +1443,7 @@ fn eval_biquadratic_patch(
         [0.0, 0.0, 1.0]
     };
 
-    (pos, final_normal, st)
+    (pos, final_normal, st, lm)
 }
 
 // ============================================================================
@@ -1408,6 +1455,7 @@ struct MeshBuilder {
     positions: Vec<f32>,
     normals: Vec<f32>,
     uvs: Vec<f32>,
+    lightmap_uvs: Vec<f32>,
     indices: Vec<u32>,
 }
 
@@ -1424,7 +1472,13 @@ impl MeshBuilder {
     }
 
     #[inline]
-    fn push_q3_vertex(&mut self, xyz: [f32; 3], normal: [f32; 3], st: [f32; 2]) {
+    fn push_q3_vertex(
+        &mut self,
+        xyz: [f32; 3],
+        normal: [f32; 3],
+        st: [f32; 2],
+        lightmap_uv: [f32; 2],
+    ) {
         // Exact orientation-preserving right-handed transform matching coords.ts (det = +1):
         // Sim (+X fwd, +Y left, +Z up) -> Three (+X fwd, +Y up, -Z left), 32 QU = 1.0 m.
         let px = sanitize_f32(xyz[0]) * QU_TO_METERS;
@@ -1441,6 +1495,10 @@ impl MeshBuilder {
         self.positions.extend_from_slice(&[px, py, pz]);
         self.normals.extend_from_slice(&[nx, ny, nz]);
         self.uvs.extend_from_slice(&[u, v]);
+        self.lightmap_uvs.extend_from_slice(&[
+            sanitize_f32(lightmap_uv[0]),
+            sanitize_f32(lightmap_uv[1]),
+        ]);
     }
 
     #[inline]
@@ -1852,6 +1910,71 @@ fn checked_range(
         });
     }
     Ok((start, end))
+}
+
+fn select_primary_spawn(
+    spawns: &[BspSpawnPoint],
+    collision_brushes: &[ConvexBrush],
+) -> (Vec3, f32) {
+    if spawns.is_empty() {
+        return (Vec3::new(0.0, 0.0, 28.0), 0.0);
+    }
+
+    // Order candidates by UrT preference: info_player_start -> info_player_deathmatch -> other spawns.
+    let mut ordered: Vec<&BspSpawnPoint> = Vec::with_capacity(spawns.len());
+    for s in spawns
+        .iter()
+        .filter(|s| s.classname.eq_ignore_ascii_case("info_player_start"))
+    {
+        ordered.push(s);
+    }
+    for s in spawns
+        .iter()
+        .filter(|s| s.classname.eq_ignore_ascii_case("info_player_deathmatch"))
+    {
+        ordered.push(s);
+    }
+    for s in spawns.iter().filter(|s| {
+        !s.classname.eq_ignore_ascii_case("info_player_start")
+            && !s.classname.eq_ignore_ascii_case("info_player_deathmatch")
+    }) {
+        ordered.push(s);
+    }
+
+    if !collision_brushes.is_empty() {
+        let world = CollisionWorld::new(collision_brushes.to_vec());
+        let cfg = PhysicsConfig::urt_authentic();
+
+        // First pass: exact spawn origin is clear (!start_solid) with walkable floor below.
+        for s in &ordered {
+            let tr = world.box_trace(
+                s.pos,
+                Vec3::new(s.pos.x, s.pos.y, s.pos.z - 256.0),
+                cfg.hull_mins,
+                cfg.stand_hull_maxs,
+            );
+            if !tr.start_solid && tr.fraction < 1.0 && tr.plane_normal.z >= cfg.min_walk_normal {
+                return (s.pos, s.yaw);
+            }
+        }
+
+        // Second pass (Quake III G_SelectSpawnPoint nudge): try raising spawn by +9 QU in case
+        // mapper placed entity origin flush with the floor plane.
+        for s in &ordered {
+            let lifted = Vec3::new(s.pos.x, s.pos.y, s.pos.z + 9.0);
+            let tr = world.box_trace(
+                lifted,
+                Vec3::new(lifted.x, lifted.y, lifted.z - 256.0),
+                cfg.hull_mins,
+                cfg.stand_hull_maxs,
+            );
+            if !tr.start_solid && tr.fraction < 1.0 && tr.plane_normal.z >= cfg.min_walk_normal {
+                return (lifted, s.yaw);
+            }
+        }
+    }
+
+    (ordered[0].pos, ordered[0].yaw)
 }
 
 fn is_spawn_classname(classname: &str) -> bool {

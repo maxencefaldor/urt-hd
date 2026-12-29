@@ -1,11 +1,38 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sim_core::world_sim::TeleporterVolume;
 use sim_core::{
-    all_weapon_specs, build_calibration_bots, weapon_spec, ArenaDefinition, BotEntity, FireMode,
-    GameWorld, GearItem, GrenadeType, ImpactDecal, KillFeedEntry, MovementMode, PhysicsConfig,
-    PlayerInput, Projectile, SmokeCloud, TracerSegment, WeaponId, WeaponRuntimeState, WeaponSpec,
-    ALL_GEAR, TICK_DT, TICK_RATE,
+    all_weapon_specs, build_calibration_bots, weapon_spec, Aabb, ArenaDefinition, BotEntity,
+    ConvexBrush, FireMode, GameWorld, GearItem, GrenadeType, ImpactDecal, KillFeedEntry,
+    MovementMode, PhysicsConfig, PlayerInput, Projectile, SmokeCloud, TracerSegment, Vec3,
+    WeaponId, WeaponRuntimeState, WeaponSpec, ALL_GEAR, TICK_DT, TICK_RATE,
 };
 use wasm_bindgen::prelude::*;
+
+#[derive(Deserialize)]
+struct BspTeleporterInputDto {
+    #[serde(default)]
+    bounds: Option<Aabb>,
+    #[serde(default)]
+    min: Option<Vec3>,
+    #[serde(default)]
+    max: Option<Vec3>,
+    dest_pos: Vec3,
+    #[serde(default)]
+    dest_yaw: f32,
+}
+
+#[derive(Deserialize)]
+struct BspMapInputDto {
+    #[serde(default, alias = "name")]
+    map_name: String,
+    spawn_pos: Vec3,
+    #[serde(default)]
+    spawn_yaw: f32,
+    #[serde(default, alias = "brushes")]
+    collision_brushes: Vec<ConvexBrush>,
+    #[serde(default)]
+    teleporters: Vec<BspTeleporterInputDto>,
+}
 
 #[derive(Serialize)]
 struct WeaponCatalogEntry {
@@ -145,13 +172,59 @@ impl SimWorld {
             serde_json::from_str(arena_json).map_err(|e| e.to_string())?;
         let cfg = self.world.cfg.clone();
         let loadout = self.world.loadout.clone();
+        let god_mode = self.world.god_mode;
         let is_calibration = arena.name == "ut_calibration_yard";
         let mut next = GameWorld::with_arena_and_config(arena, cfg);
         next.loadout = loadout.clone();
         next.weapon_state = WeaponRuntimeState::from_loadout(&loadout);
+        next.set_god_mode(god_mode);
         if is_calibration {
             next.bots = build_calibration_bots();
         }
+        self.world = next;
+        Ok(())
+    }
+
+    fn load_bsp_map_json_inner(&mut self, bsp_json: &str) -> Result<(), String> {
+        let dto: BspMapInputDto = serde_json::from_str(bsp_json).map_err(|e| e.to_string())?;
+        let arena = ArenaDefinition {
+            name: if dto.map_name.is_empty() {
+                "bsp_map".to_string()
+            } else {
+                dto.map_name
+            },
+            spawn_pos: dto.spawn_pos,
+            spawn_yaw: dto.spawn_yaw,
+            brushes: dto.collision_brushes,
+        };
+
+        let mut teleporters = Vec::with_capacity(dto.teleporters.len());
+        for tp in dto.teleporters {
+            let bounds = if let Some(b) = tp.bounds {
+                Some(b)
+            } else if let (Some(min), Some(max)) = (tp.min, tp.max) {
+                Some(Aabb::new(min, max))
+            } else {
+                None
+            };
+            if let Some(b) = bounds {
+                teleporters.push(TeleporterVolume {
+                    min: b.min,
+                    max: b.max,
+                    dest_pos: tp.dest_pos,
+                    dest_yaw: tp.dest_yaw,
+                });
+            }
+        }
+
+        let cfg = self.world.cfg.clone();
+        let loadout = self.world.loadout.clone();
+        let god_mode = self.world.god_mode;
+        let mut next = GameWorld::with_arena_and_config(arena, cfg);
+        next.loadout = loadout.clone();
+        next.weapon_state = WeaponRuntimeState::from_loadout(&loadout);
+        next.set_teleporters(teleporters);
+        next.set_god_mode(god_mode);
         self.world = next;
         Ok(())
     }
@@ -447,6 +520,39 @@ impl SimWorld {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Loads a `crates/bsp-loader` JSON map (`{ map_name, spawn_pos, spawn_yaw, collision_brushes, teleporters }`),
+    /// builds the exact `CollisionWorld` BVH, registers all native `TeleporterVolume` triggers, and spawns the player.
+    pub fn load_bsp_map_json(&mut self, bsp_json: &str) -> Result<(), JsValue> {
+        self.load_bsp_map_json_inner(bsp_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Alias for `load_bsp_map_json`: loads BSP collision brushes + native teleporter triggers from JSON.
+    pub fn load_bsp_collision_json(&mut self, bsp_json: &str) -> Result<(), JsValue> {
+        self.load_bsp_map_json_inner(bsp_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn set_noclip(&mut self, enabled: bool) {
+        self.world.set_noclip(enabled);
+    }
+
+    pub fn is_noclip(&self) -> bool {
+        self.world.noclip
+    }
+
+    pub fn set_god_mode(&mut self, enabled: bool) {
+        self.world.set_god_mode(enabled);
+    }
+
+    pub fn is_god_mode(&self) -> bool {
+        self.world.god_mode
+    }
+
+    pub fn teleporter_count(&self) -> u32 {
+        self.world.teleporters.len() as u32
+    }
+
     pub fn config_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.world.cfg).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -680,5 +786,72 @@ mod tests {
 
         let loaded = SimWorld::from_arena_json_inner(custom_arena).expect("from_arena_json");
         assert_eq!(loaded.world.arena.name, "ut_turnpike_test");
+    }
+
+    #[test]
+    fn load_bsp_map_json_populates_bvh_teleporters_and_noclip_god_mode() {
+        let mut sim = SimWorld::new();
+        let floor_brush = ConvexBrush::from_box(
+            1,
+            Vec3::new(-512.0, -512.0, -32.0),
+            Vec3::new(1024.0, 512.0, 0.0),
+            "concrete/floor_grid",
+            0,
+            None,
+        );
+        let bsp_json = serde_json::json!({
+            "map_name": "ut42_bstjumps_u2",
+            "spawn_pos": { "x": 0.0, "y": 0.0, "z": 24.03125 },
+            "spawn_yaw": 0.0,
+            "collision_brushes": [floor_brush],
+            "render_meshes": [],
+            "lightmap_atlas_png_b64": "",
+            "teleporters": [
+                {
+                    "target": "stage_2",
+                    "model_index": 1,
+                    "bounds": {
+                        "min": { "x": 70.0, "y": -64.0, "z": 0.0 },
+                        "max": { "x": 120.0, "y": 64.0, "z": 96.0 }
+                    },
+                    "dest_pos": { "x": 500.0, "y": 120.0, "z": 64.0 },
+                    "dest_yaw": 1.5708
+                }
+            ]
+        })
+        .to_string();
+
+        sim.load_bsp_map_json_inner(&bsp_json)
+            .expect("load_bsp_map_json");
+        assert_eq!(sim.world.arena.name, "ut42_bstjumps_u2");
+        assert_eq!(sim.teleporter_count(), 1);
+
+        // Sprint straight into the stage portal and verify teleport
+        let mut reached = false;
+        for _ in 0..80 {
+            sim.step(1.0, 0.0, 0.0, 0.0, buttons::SPRINT);
+            let snap = sim.snapshot_f32();
+            if (snap[0] - 500.0).abs() < 1e-2 && (snap[1] - 120.0).abs() < 1e-2 {
+                reached = true;
+                assert_eq!(snap[3], 0.0);
+                assert_eq!(snap[4], 0.0);
+                assert_eq!(snap[5], 0.0);
+                break;
+            }
+        }
+        assert!(reached, "BSP teleporter volume must teleport player cleanly");
+
+        // Verify noclip & god_mode toggles
+        sim.set_god_mode(true);
+        assert!(sim.is_god_mode());
+        sim.set_noclip(true);
+        assert!(sim.is_noclip());
+        let x0 = sim.snapshot_f32()[0];
+        for _ in 0..20 {
+            sim.step(1.0, 0.0, 0.0, 0.0, buttons::SPRINT);
+        }
+        assert!(sim.snapshot_f32()[0] > x0 + 100.0);
+        sim.set_noclip(false);
+        assert!(!sim.is_noclip());
     }
 }

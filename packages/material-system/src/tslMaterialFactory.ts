@@ -44,6 +44,17 @@ export interface TslMaterialTextures {
   orm: THREE.Texture;
 }
 
+export interface TslMaterialOptions {
+  /**
+   * Optional baked Quake III / Urban Terror BSP lightmap texture sampled from secondary `uv1`.
+   * When omitted, `mat.lightMapNode` stays `null` so callers can still assign `mat.lightMap`
+   * and `mat.lightMapIntensity` directly on the returned `MeshStandardNodeMaterial`.
+   */
+  lightMap?: THREE.Texture | null;
+  /** Irradiance intensity multiplier for `lightMap` (default: 1.0). */
+  lightMapIntensity?: number;
+}
+
 /**
  * Builds a modular Three.js TSL NodeMaterial (compiles cleanly to WGSL on WebGPU
  * and GLSL on WebGL2 fallback) featuring:
@@ -52,12 +63,14 @@ export interface TslMaterialTextures {
  *  - Architectural grime/weathering layer near ground contact
  *  - Rain wetness & specular puddle pooling on upward-facing surfaces
  *  - Live UrT Tactical Night/Low-Light Green-Cyan Goggles Intensifier (0 shader rebuilds)
- *  - Full PBR ORM (AO / Roughness / Metalness) + Tangent-Space Normal Map
+ *  - Full PBR ORM (R = AO, G = Roughness, B = Metalness) + OpenGL Tangent-Space Normal Map
+ *  - Native BSP Baked Lightmap (`lightMap` / `uv1`) compatibility alongside `aoNode`
  */
 export function buildModularTslMaterial(
   slot: MaterialSlotDefinition,
   textures: TslMaterialTextures,
   layerUniforms: SharedLayerUniforms,
+  options?: TslMaterialOptions,
 ): MeshStandardNodeMaterial {
   const mat = new MeshStandardNodeMaterial();
   mat.name = slot.id;
@@ -155,6 +168,16 @@ export function buildModularTslMaterial(
 
   // AO (R), Roughness (G) modulated by macro variation, grime, and rain puddles
   mat.aoNode = ormSample.r;
+
+  // Optional BSP baked lightmap sampled via secondary UV channel (uv1).
+  // When not supplied here, `mat.lightMapNode` remains null so direct `mat.lightMap` assignment works natively.
+  if (options?.lightMap) {
+    const lmIntensity = options.lightMapIntensity ?? 1.0;
+    mat.lightMap = options.lightMap;
+    mat.lightMapIntensity = lmIntensity;
+    mat.lightMapNode = texture(options.lightMap, uv(1)).rgb.mul(float(lmIntensity));
+  }
+
   const baseRough = isWater
     ? clamp(ormSample.g, 0.04, 0.12)
     : clamp(

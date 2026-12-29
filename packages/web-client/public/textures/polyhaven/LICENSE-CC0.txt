@@ -1,0 +1,26 @@
+Poly Haven CC0 Photogrammetry PBR Textures
+==========================================
+
+All PBR texture maps in this directory (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) are
+sourced from Poly Haven (https://polyhaven.com) and are dedicated to the Public
+Domain under the Creative Commons Zero (CC0 1.0 Universal) license:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Channel Layout:
+- `diff.jpg`   : sRGB Photogrammetry Albedo / Diffuse (1024x1024)
+- `nor_gl.jpg` : OpenGL Tangent-Space Normal Map, +Y Up, Linear (1024x1024)
+- `arm.jpg`    : Packed ORM Linear Map — R = AO, G = Roughness, B = Metallic (1024x1024)
+
+Included Poly Haven Assets:
+- concrete_floor/ : concrete_floor_02    (https://polyhaven.com/a/concrete_floor_02)
+- concrete_wall/  : concrete_wall_006    (https://polyhaven.com/a/concrete_wall_006)
+- concrete_clean/ : plaster_grey_04      (https://polyhaven.com/a/plaster_grey_04)
+- asphalt/        : asphalt_02           (https://polyhaven.com/a/asphalt_02)
+- brick/          : red_brick            (https://polyhaven.com/a/red_brick)
+- sandstone/      : sandstone_blocks_04  (https://polyhaven.com/a/sandstone_blocks_04)
+- cobblestone/    : cobblestone_floor_08 (https://polyhaven.com/a/cobblestone_floor_08)
+- wood/           : wood_planks          (https://polyhaven.com/a/wood_planks)
+- metal_panel/    : corrugated_iron      (https://polyhaven.com/a/corrugated_iron)
+- metal_dark/     : metal_plate_02       (https://polyhaven.com/a/metal_plate_02)
+- terracotta/     : clay_roof_tiles_02   (https://polyhaven.com/a/clay_roof_tiles_02)
+- marble_tile/    : floor_tiles_06       (https://polyhaven.com/a/floor_tiles_06)

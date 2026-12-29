@@ -1,10 +1,12 @@
 use bsp_loader::{
-    extract_bsp_from_pk3, list_pk3_maps, load_bsp_bytes, load_map_bytes, load_pk3_bytes,
-    load_pk3_file, q3_contents, q3_surface, BspBrush, BspBrushSide, BspError, BspFace,
-    BspLoadOptions, BspModel, BspPlane, BspVertex, IbspFile, LoadedBspMap, DEFAULT_PATCH_SUBDIV,
-    FACE_TYPE_MESH, FACE_TYPE_PATCH, FACE_TYPE_POLYGON, HEADER_LUMPS, IBSP_MAGIC, IBSP_VERSION,
-    LIGHTMAP_BYTES, LUMP_BRUSHES, LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_LIGHTMAPS,
-    LUMP_MESHVERTS, LUMP_MODELS, LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, QU_TO_METERS,
+    color_shift_lighting_rgb, decode_base64, extract_bsp_from_pk3, list_pk3_maps, load_bsp_bytes,
+    load_map_bytes, load_map_file, load_pk3_bytes, load_pk3_file, map_shader_to_semantic_material,
+    q3_contents, q3_surface, BspBrush, BspBrushSide, BspError, BspFace, BspLoadOptions, BspModel,
+    BspPlane, BspVertex, IbspFile, LoadedBspMap, PackedLightmapAtlas, DEFAULT_PATCH_SUBDIV,
+    FACE_TYPE_MESH, FACE_TYPE_PATCH, FACE_TYPE_POLYGON, HALF_TEXEL_INSET, HEADER_LUMPS, IBSP_MAGIC,
+    IBSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_OVERBRIGHT_SHIFT, LIGHTMAP_TILE_SIZE, LUMP_BRUSHES,
+    LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_LIGHTMAPS, LUMP_MESHVERTS, LUMP_MODELS,
+    LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, QU_TO_METERS,
 };
 use sim_core::{
     pmove_step, surface_flags, BrushRenderShape, CollisionWorld, PhysicsConfig, PlayerInput,
@@ -692,10 +694,22 @@ fn parses_synthetic_ibsp_entities_brushes_patches_teleporters_and_bvh_traces() {
         "exact quadratic Bezier apex at u=0.5 must be 64 QU = 2.0 m, got {max_y_even}"
     );
 
-    // Verify ALL render triangles across ALL 3 meshes have CCW winding matching vertex normals!
+    // Verify ALL render triangles across ALL 3 meshes have CCW winding matching vertex normals
+    // and valid packed lightmap atlas UVs (`uv1`)!
+    assert_eq!(loaded.shader_names.len(), 3);
+    assert!(loaded.lightmap_atlas_width >= LIGHTMAP_TILE_SIZE as u32);
+    assert!(loaded.lightmap_atlas_height >= LIGHTMAP_TILE_SIZE as u32);
+    let png_bytes = decode_base64(&loaded.lightmap_atlas_png_b64).expect("valid base64 PNG");
+    assert_eq!(&png_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
     for mesh in &loaded.render_meshes {
         assert_eq!(mesh.positions.len(), mesh.normals.len());
         assert_eq!(mesh.positions.len() / 3 * 2, mesh.uvs.len());
+        assert_eq!(mesh.positions.len() / 3 * 2, mesh.lightmap_uvs.len());
+        assert!(mesh
+            .lightmap_uvs
+            .iter()
+            .all(|&c| c.is_finite() && (0.0..=1.0).contains(&c)));
         for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
             let p = |idx: u32| {
                 let o = (idx as usize) * 3;
@@ -819,6 +833,287 @@ fn loads_pk3_archive_from_memory_and_auto_detects_format() {
         list_pk3_maps(&empty_zip.into_inner()).unwrap().len(),
         0
     );
+}
+
+#[test]
+fn packs_baked_lightmap_atlas_with_overbright_shift_inset_clamping_and_white_fallback() {
+    // 1. Authentic Quake III overbright color shift preserves sunlit hue and rich interior contrast.
+    assert_eq!(color_shift_lighting_rgb(0, 0, 0, LIGHTMAP_OVERBRIGHT_SHIFT), [0, 0, 0]);
+    assert_eq!(color_shift_lighting_rgb(20, 18, 15, LIGHTMAP_OVERBRIGHT_SHIFT), [40, 36, 30]);
+    assert_eq!(
+        color_shift_lighting_rgb(200, 150, 100, LIGHTMAP_OVERBRIGHT_SHIFT),
+        [255, 191, 127]
+    );
+    assert_eq!(
+        color_shift_lighting_rgb(128, 128, 128, LIGHTMAP_OVERBRIGHT_SHIFT),
+        [255, 255, 255]
+    );
+
+    // 2. Build 2 Lump 14 pages with distinct colors, reference only page 1 and vertex-lit (-1).
+    let mut raw = vec![0u8; 2 * LIGHTMAP_BYTES];
+    // Page 0: dark blue (unused, should NOT consume an atlas tile)
+    for px in raw[0..LIGHTMAP_BYTES].chunks_exact_mut(3) {
+        px.copy_from_slice(&[10, 20, 60]);
+    }
+    // Page 1: warm sunlight (200, 150, 100) -> overbright shifted to (255, 191, 127)
+    for px in raw[LIGHTMAP_BYTES..2 * LIGHTMAP_BYTES].chunks_exact_mut(3) {
+        px.copy_from_slice(&[200, 150, 100]);
+    }
+
+    let atlas = PackedLightmapAtlas::build(&raw, [1, -1, 1, 99]);
+    // 1 used baked page + 1 white fallback tile = 2 tiles -> 2x1 grid = 256x128 PNG!
+    assert_eq!(atlas.used_page_count, 1);
+    assert_eq!(atlas.width, 256);
+    assert_eq!(atlas.height, 128);
+    assert_eq!(atlas.tile_for(0), None);
+    assert_eq!(atlas.tile_for(1), Some((0, 0)));
+    assert_eq!(atlas.white_tile(), (1, 0));
+
+    // Verify valid PNG header, IHDR dimensions, and IEND trailer after base64 round-trip.
+    let decoded = decode_base64(&atlas.png_b64).expect("decode lightmap PNG base64");
+    assert_eq!(decoded, atlas.png_bytes);
+    assert_eq!(&decoded[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert_eq!(&decoded[12..16], b"IHDR");
+    let ihdr_w = u32::from_be_bytes([decoded[16], decoded[17], decoded[18], decoded[19]]);
+    let ihdr_h = u32::from_be_bytes([decoded[20], decoded[21], decoded[22], decoded[23]]);
+    assert_eq!((ihdr_w, ihdr_h), (256, 128));
+    assert_eq!(decoded[24], 8); // 8-bit depth
+    assert_eq!(decoded[25], 2); // RGB color type
+    assert_eq!(&decoded[decoded.len() - 8..decoded.len() - 4], b"IEND");
+
+    // 3. Verify 0.5px inset clamping prevents cross-tile seam bleeding at (0,0) and (1,1).
+    let uv_min = atlas.map_uv(1, [0.0, 0.0]);
+    let uv_max = atlas.map_uv(1, [1.0, 1.0]);
+    assert!((uv_min[0] - HALF_TEXEL_INSET * 0.5).abs() < 1e-6);
+    assert!((uv_min[1] - (1.0 - HALF_TEXEL_INSET)).abs() < 1e-6);
+    assert!((uv_max[0] - (0.5 - HALF_TEXEL_INSET * 0.5)).abs() < 1e-6);
+    assert!((uv_max[1] - HALF_TEXEL_INSET).abs() < 1e-6);
+
+    // 4. Verify vertex-lit faces (`lm_index = -1`) sample dead-center of the white tile (col=1, row=0).
+    let uv_white = atlas.map_uv(-1, [0.123, 0.987]);
+    assert!((uv_white[0] - 0.75).abs() < 1e-6);
+    assert!((uv_white[1] - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn maps_official_urt_shaders_accurately_to_polyhaven_semantic_materials() {
+    // ut4_abbey
+    assert_eq!(
+        map_shader_to_semantic_material("textures/abbey2/abbey2_fieldstone2_bright", 0x900000).0,
+        "castle/ashlar_limestone"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/abbey2/cobble_bright", 0x900000).0,
+        "castle/cobblestone"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/abbey2/abbey2_roof1", 0x1400000).0,
+        "castle/terracotta_roof"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/abbey2/abbey2_hfx_wood2", 0x1b00000).0,
+        "castle/oak_timber"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/urban_will2/will_marble_highres", 0x900000).0,
+        "castle/marble_tile"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/tub/abbeywindow", 0x1d00000).0,
+        "castle/stained_glass"
+    );
+
+    // ut4_casa
+    assert_eq!(
+        map_shader_to_semantic_material("textures/sweetnutz3/sn_wall29", 0x1700000).0,
+        "sandstone/abbey_stone"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/sweetnutz/miles_sn_rooftile1", 0x1400000).0,
+        "castle/terracotta_roof"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/sweetnutz/sn_wood2", 0x1a00000).0,
+        "castle/oak_timber"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/liquids/clear_ripple1_q3dm1", 0x4000).0,
+        "castle/water_basin"
+    );
+
+    // ut4_turnpike
+    assert_eq!(
+        map_shader_to_semantic_material("textures/ut_turnpike/ik_conc_dark", 0x800000).0,
+        "concrete/urban_wall"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/ut_turnpike/will_road_asphalt", 0x800000).0,
+        "asphalt/slide_lane"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/ut_turnpike/brick-med-tan", 0xc00000).0,
+        "brick/industrial"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/ut_turnpike/ut_garage_door2", 0x500000).0,
+        "metal/walljump_panel"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/ut_turnpike/fs_box7_front1", 0).0,
+        "wood/crate_military"
+    );
+
+    // ut4_orbital_sl
+    assert_eq!(
+        map_shader_to_semantic_material("textures/esa_O/MetalBulkheads0008_2_S", 0).0,
+        "metal/walljump_panel"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/codey1/steelpipe02_nonsolid", 0x4000).0,
+        "metal/trim_dark"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/esa_O/glass_dark", 0x1d00c00).0,
+        "metal/trim_dark"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/codey1/cafe_lino1", 0).0,
+        "castle/marble_tile"
+    );
+
+    // ut42_bstjumps_u2
+    assert_eq!(
+        map_shader_to_semantic_material("textures/bstjumps1_v1/icyfloor", 0x3).0,
+        "ice/slick_pad"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/bstjumps1_v1/wall3_nofall", 0x1).0,
+        "metal/walljump_panel"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/bstjumps1_sfx/block1_azt", 0x21).0,
+        "sandstone/abbey_stone"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/bstjumps1_v1/trak2_warn2d", 0x1).0,
+        "hazard/stripe"
+    );
+}
+
+#[test]
+fn verifies_all_5_real_cached_official_and_jump_maps_when_present() {
+    let cache_dir = Path::new("/Users/mf1022/.cache/urt-oracle/maps");
+    let candidates = [
+        ("ut4_abbey.bsp", 1500usize, 100usize, 10usize),
+        ("ut4_casa.bsp", 3000usize, 20usize, 50usize),
+        ("ut4_turnpike.bsp", 2000usize, 20usize, 20usize),
+        ("ut4_orbital_sl.bsp", 1000usize, 100usize, 10usize),
+        ("ut42_bstjumps_u2.pk3", 6000usize, 80usize, 80usize),
+    ];
+
+    for (filename, min_brushes, min_patches, min_lm_pages) in candidates {
+        let path = cache_dir.join(filename);
+        if !path.exists() {
+            continue;
+        }
+
+        let loaded = load_map_file(&path, None)
+            .unwrap_or_else(|e| panic!("failed to load real map {}: {e}", path.display()));
+
+        assert!(
+            loaded.collision_brushes.len() >= min_brushes,
+            "{filename}: expected >= {min_brushes} collision brushes, got {}",
+            loaded.collision_brushes.len()
+        );
+        assert!(
+            loaded.stats.patch_faces >= min_patches,
+            "{filename}: expected >= {min_patches} patch faces, got {}",
+            loaded.stats.patch_faces
+        );
+        assert!(
+            loaded.stats.lightmap_used_pages >= min_lm_pages,
+            "{filename}: expected >= {min_lm_pages} used lightmap pages, got {}",
+            loaded.stats.lightmap_used_pages
+        );
+        assert!(!loaded.spawns.is_empty(), "{filename}: no spawns");
+        assert!(!loaded.render_meshes.is_empty(), "{filename}: no render meshes");
+        assert!(
+            !loaded.shader_names.is_empty(),
+            "{filename}: shader_names must be exported"
+        );
+
+        // Validate packed PNG lightmap atlas decodes cleanly with matching IHDR dimensions.
+        let png = decode_base64(&loaded.lightmap_atlas_png_b64)
+            .unwrap_or_else(|e| panic!("{filename}: invalid base64 lightmap PNG: {e}"));
+        assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        let ihdr_w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        let ihdr_h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!(ihdr_w, loaded.lightmap_atlas_width);
+        assert_eq!(ihdr_h, loaded.lightmap_atlas_height);
+        assert!(ihdr_w >= 128 && ihdr_h >= 128);
+
+        // Validate every vertex attribute (position, normal, uv, lightmap_uv) is finite & in-bounds.
+        for mesh in &loaded.render_meshes {
+            let vcount = mesh.positions.len() / 3;
+            assert_eq!(mesh.positions.len(), vcount * 3);
+            assert_eq!(mesh.normals.len(), vcount * 3);
+            assert_eq!(mesh.uvs.len(), vcount * 2);
+            assert_eq!(mesh.lightmap_uvs.len(), vcount * 2);
+            assert!(mesh.positions.iter().all(|v| v.is_finite()));
+            assert!(mesh.normals.iter().all(|v| v.is_finite()));
+            assert!(mesh.uvs.iter().all(|v| v.is_finite()));
+            assert!(mesh
+                .lightmap_uvs
+                .iter()
+                .all(|&v| v.is_finite() && (0.0..=1.0).contains(&v)));
+            assert!(mesh.indices.iter().all(|&i| (i as usize) < vcount));
+            assert!(
+                loaded.shader_names.binary_search(&mesh.shader_name).is_ok(),
+                "{filename}: shader '{}' missing from shader_names",
+                mesh.shader_name
+            );
+        }
+
+        // Validate real BVH collision world at spawn + 125 ticks of deterministic pmove!
+        let arena = loaded.to_arena_definition();
+        let world = CollisionWorld::new(arena.brushes);
+        let cfg = PhysicsConfig::urt_authentic();
+
+        let tr = world.box_trace(
+            loaded.spawn_pos,
+            Vec3::new(loaded.spawn_pos.x, loaded.spawn_pos.y, loaded.spawn_pos.z - 256.0),
+            cfg.hull_mins,
+            cfg.stand_hull_maxs,
+        );
+        assert!(!tr.start_solid, "{filename}: spawn started inside solid!");
+        assert!(tr.fraction < 1.0, "{filename}: no floor beneath spawn!");
+        assert!(
+            tr.plane_normal.z >= cfg.min_walk_normal,
+            "{filename}: floor beneath spawn not walkable (normal.z={})",
+            tr.plane_normal.z
+        );
+
+        let mut player = PlayerState::spawn(loaded.spawn_pos, loaded.spawn_yaw, &cfg);
+        let idle = PlayerInput {
+            tick: 0,
+            forward: 0.0,
+            right: 0.0,
+            yaw: loaded.spawn_yaw,
+            pitch: 0.0,
+            buttons: 0,
+        };
+        for t in 1..=125 {
+            let mut input = idle;
+            input.tick = t;
+            pmove_step(&mut player, &input, &world, &cfg);
+        }
+        assert!(
+            player.on_ground,
+            "{filename}: player did not settle on solid ground after 125 ticks (z={:.2}, floor_z={:.2})!",
+            player.pos.z,
+            tr.end_pos.z
+        );
+    }
 }
 
 #[test]

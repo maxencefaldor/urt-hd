@@ -227,7 +227,7 @@ mod tests {
                 player_id: 1,
                 tick_rate: TICK_RATE,
                 mode: GameModeKind::TeamDeathmatch,
-                arena_name: "ut_turnpike_mini".to_string(),
+                arena_name: "ut4_turnpike".to_string(),
             },
             ServerMessage::Snapshot(ServerSnapshotPacket {
                 server_tick: 42,

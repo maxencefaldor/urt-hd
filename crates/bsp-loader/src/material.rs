@@ -1,6 +1,27 @@
 use crate::ibsp::q3_surface;
 use sim_core::surface_flags;
 
+/// Urban Terror 4.x `q3map2` embedded surface-material code packed into bits 20..24
+/// of `BspShader::surface_flags` (`(surface_flags >> 20) & 0x1F`).
+mod urt_surf_mat {
+    pub const METAL_THIN: u32 = 0x02;
+    pub const METAL_HOLLOW: u32 = 0x03;
+    pub const METAL_SOLID: u32 = 0x05;
+    pub const CONCRETE: u32 = 0x08;
+    pub const STONE: u32 = 0x09;
+    pub const GRAVEL: u32 = 0x0B;
+    pub const BRICK: u32 = 0x0C;
+    pub const GRASS: u32 = 0x0E;
+    pub const DIRT: u32 = 0x0F;
+    pub const CERAMIC_TILE: u32 = 0x14;
+    pub const CARPET_FABRIC: u32 = 0x16;
+    pub const PLASTER: u32 = 0x17;
+    pub const WOOD_HOLLOW: u32 = 0x1A;
+    pub const WOOD_SOLID: u32 = 0x1B;
+    pub const GLASS: u32 = 0x1D;
+    pub const STUCCO_WALL: u32 = 0x1F;
+}
+
 /// Returns `true` if a BSP face with this shader & Q3 `surface_flags` is an invisible
 /// utility/tool surface that should be excluded from rendered triangle meshes (while
 /// retaining any collision brushes that reference it).
@@ -35,6 +56,8 @@ pub fn is_invisible_render_shader(shader_name: &str, q3_surf_flags: u32) -> bool
             | "playerclip"
             | "weapclip"
             | "weaponclip"
+            | "bullet_clip"
+            | "bulletclip"
             | "full_clip"
             | "fullclip"
             | "missileclip"
@@ -79,7 +102,13 @@ pub fn is_invisible_render_shader(shader_name: &str, q3_surf_flags: u32) -> bool
         return true;
     }
 
-    leaf.ends_with("caulk") || leaf.ends_with("clip") || leaf.contains("nodraw")
+    leaf.ends_with("caulk")
+        || leaf.ends_with("clip")
+        || leaf.contains("nodraw")
+        || leaf.contains("skybox")
+        || leaf == "skystars"
+        || leaf == "willsky"
+        || leaf.ends_with("_sky")
 }
 
 /// Returns `true` if a shader is a non-visual compiler/tool texture (used when choosing
@@ -101,6 +130,7 @@ pub fn q3_flags_to_sim_flags(shader_name: &str, q3_surf_flags: u32) -> u32 {
         || leaf.contains("slick")
         || leaf.contains("ice")
         || leaf.contains("icy")
+        || leaf.ends_with("_sl")
         || base.starts_with("ice/")
     {
         out |= surface_flags::SLICK;
@@ -131,21 +161,27 @@ pub fn q3_flags_to_sim_flags(shader_name: &str, q3_surf_flags: u32) -> u32 {
     out
 }
 
-/// Maps any Quake III / Urban Terror shader name + Q3 `surface_flags` to a canonical
-/// `urt-hd` Semantic Material ID and `sim_core::surface_flags` bitmask.
+/// Maps any Quake III / Urban Terror shader name + Q3/UrT `surface_flags` to a canonical
+/// `urt-hd` Poly Haven photogrammetry Semantic Material ID and `sim_core::surface_flags` bitmask.
+///
+/// Audited against every major shader across official & community Urban Terror maps:
+/// - `ut4_abbey` (fieldstone, sandstone plaster, cobblestone, terracotta roof, oak beams/doors, marble, stained glass)
+/// - `ut4_casa` (Mediterranean sandstone stucco, terracotta roofs, oak shutters/doors, wrought iron, cobblestone, fountain water)
+/// - `ut4_turnpike` (poured concrete, asphalt road, red brick warehouses, corrugated steel roll-up doors, crates, office tile)
+/// - `ut4_orbital_sl` (dark hull steel, catwalks/bulkheads, clean sci-fi panels, dark observation glass, cargo crates)
+/// - `ut42_bstjumps_u2` (slick ice, steel wall-jump walls, Aztec sandstone blocks, floor grids, hazard lips, water)
 pub fn map_shader_to_semantic_material(shader_name: &str, q3_surf_flags: u32) -> (String, u32) {
     let sim_flags = q3_flags_to_sim_flags(shader_name, q3_surf_flags);
 
     let lower = shader_name.trim().to_ascii_lowercase();
-    let stripped = lower
-        .strip_prefix("textures/")
-        .unwrap_or(&lower)
-        .strip_prefix("urt/")
-        .unwrap_or_else(|| lower.strip_prefix("textures/").unwrap_or(&lower));
+    let stripped_tex = lower.strip_prefix("textures/").unwrap_or(&lower);
+    let stripped = stripped_tex.strip_prefix("urt/").unwrap_or(stripped_tex);
     let base = stripped.split(':').next().unwrap_or(stripped);
     let leaf = base.rsplit('/').next().unwrap_or(base);
+    let dir = base.rsplit_once('/').map_or("", |(d, _)| d);
+    let urt_mat = (q3_surf_flags >> 20) & 0x1F;
 
-    // Direct passthrough for canonical semantic material IDs.
+    // 1. Direct passthrough for all 22 canonical semantic material IDs.
     match base {
         "concrete/floor_grid"
         | "concrete/urban_wall"
@@ -158,78 +194,377 @@ pub fn map_shader_to_semantic_material(shader_name: &str, q3_surf_flags: u32) ->
         | "hazard/stripe"
         | "ice/slick_pad"
         | "ladder/steel_rung"
-        | "sandstone/abbey_stone" => {
+        | "sandstone/abbey_stone"
+        | "castle/ashlar_limestone"
+        | "castle/cobblestone"
+        | "castle/marble_tile"
+        | "castle/oak_timber"
+        | "castle/terracotta_roof"
+        | "castle/crimson_banner"
+        | "castle/stained_glass"
+        | "castle/water_basin"
+        | "castle/gold_relic"
+        | "castle/moss_stone" => {
             return (base.to_string(), sim_flags);
         }
         _ => {}
     }
 
-    // Physics-flag priority mapping for special UrT movement surfaces, then leaf-name semantics
-    // (checking leaf before directory prevents map-name directories like `bstjumps1_v1/` from
-    // overpowering concrete/floor/wall/brick/metal texture names).
-    let material_id = if (sim_flags & surface_flags::LADDER) != 0 {
-        "ladder/steel_rung"
-    } else if (sim_flags & surface_flags::SLICK) != 0 {
-        "ice/slick_pad"
-    } else if leaf.contains("hazard")
+    // 2. Movement-critical physics surfaces always take top precedence so jump mechanics
+    //    (slick ice, ladders) stay 100% visually readable regardless of texture folder.
+    if (sim_flags & surface_flags::LADDER) != 0 {
+        return ("ladder/steel_rung".to_string(), sim_flags);
+    }
+    if (sim_flags & surface_flags::SLICK) != 0 {
+        return ("ice/slick_pad".to_string(), sim_flags);
+    }
+
+    // 3. Liquids / water fountains (`clear_ripple1_q3dm1`, `water`, `liquids/*`).
+    if dir.contains("liquids")
+        || leaf == "water"
+        || leaf.contains("water")
+        || leaf.contains("ripple")
+        || leaf.contains("fountain")
+    {
+        return ("castle/water_basin".to_string(), sim_flags);
+    }
+
+    // 4. Hazard / warning lips / lava / yellow parking curbs.
+    if leaf.contains("hazard")
         || leaf.contains("stripe")
         || leaf.contains("caution")
         || leaf.contains("warn")
         || leaf.contains("chevron")
         || leaf.contains("danger")
         || leaf.contains("lava")
+        || leaf.contains("parkblock_yellow")
     {
-        "hazard/stripe"
-    } else if leaf.contains("crate")
-        || leaf.contains("wood")
-        || leaf.contains("plank")
-        || leaf.contains("timber")
-        || leaf.contains("pallet")
-    {
-        "wood/crate_military"
-    } else if leaf.contains("brick") || leaf.contains("masonry") || leaf.contains("terracotta") {
-        "brick/industrial"
-    } else if leaf.contains("trim")
-        || leaf.contains("truss")
-        || leaf.contains("beam")
-        || leaf.contains("pipe")
-        || leaf.contains("rail")
-        || leaf.contains("frame")
-    {
-        "metal/trim_dark"
-    } else if leaf.contains("walljump")
-        || leaf.contains("panel")
-        || leaf.contains("steel")
-        || leaf.contains("grate")
-        || leaf.contains("plate")
-        || leaf.contains("iron")
-        || leaf.contains("mirror")
-        || leaf.contains("metal")
-        || (q3_surf_flags & q3_surface::SURF_METALSTEPS) != 0
-    {
-        "metal/walljump_panel"
-    } else if leaf.contains("asphalt")
+        return ("hazard/stripe".to_string(), sim_flags);
+    }
+
+    // 5. BST Jumps specialized architecture (`bstjumps*`):
+    //    - `wall*_nofall` / `wall*_hollow` -> crisp steel wall-jump walls
+    //    - `block*_azt` / `floor_azt*` -> sandstone Aztec blocks
+    //    - `trim*_azt` / `babel-trim*` -> dark steel trim borders
+    //    - `tile*_nofall` / `floor*_nofall` -> clean concrete floor grids
+    //    - `glass_clear` / `glass_shiny` / `bstjumps1_glass/*` -> clean bright jump platforms
+    if dir.starts_with("bstjumps") {
+        let mat = if leaf.contains("trim") {
+            "metal/trim_dark"
+        } else if leaf.contains("azt") {
+            "sandstone/abbey_stone"
+        } else if leaf.contains("rock") || leaf.contains("cliff") {
+            "castle/cobblestone"
+        } else if leaf.contains("concrete") {
+            "concrete/urban_wall"
+        } else if leaf.starts_with("wall") {
+            "metal/walljump_panel"
+        } else if leaf.starts_with("tile") || leaf.starts_with("floor") {
+            "concrete/floor_grid"
+        } else if leaf.contains("glass") || dir.contains("glass") || leaf.contains("hollow") {
+            "concrete/platform_clean"
+        } else if leaf.contains("light") {
+            "concrete/platform_clean"
+        } else {
+            "concrete/platform_clean"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 6. Roof tiles & clay terracotta (`abbey2_roof*`, `sn_roof*`, `miles_sn_rooftile*`, `ik_sn_wood_roof1`)
+    //    vs corrugated metal roofs (`roof_metal_tan`).
+    if leaf.contains("rooftile") || leaf.contains("terracotta") {
+        return ("castle/terracotta_roof".to_string(), sim_flags);
+    }
+    if leaf.contains("roof") {
+        let mat = if leaf.contains("metal")
+            || leaf.contains("fork")
+            || urt_mat == urt_surf_mat::METAL_SOLID
+            || urt_mat == urt_surf_mat::METAL_THIN
+        {
+            "metal/walljump_panel"
+        } else {
+            "castle/terracotta_roof"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 7. Asphalt roads, streets & parking lots (`will_road_asphalt`, `will_road_base`, `will_road_parking`).
+    if leaf.contains("asphalt")
         || leaf.contains("slide")
         || leaf.contains("road")
         || leaf.contains("street")
         || leaf.contains("tarmac")
         || leaf.contains("pave")
     {
-        "asphalt/slide_lane"
-    } else if leaf.contains("sand")
+        return ("asphalt/slide_lane".to_string(), sim_flags);
+    }
+
+    // 8. Cobblestone streets, courtyard stone floors & rocks (`cobble_bright`, `sn_stonefloor*`, `rocks_*`).
+    if leaf.contains("cobble")
+        || leaf.contains("stonefloor")
+        || leaf.contains("flagstone")
+        || leaf.contains("rocks")
+        || leaf.contains("gravel")
+    {
+        return ("castle/cobblestone".to_string(), sim_flags);
+    }
+
+    // 9. Marble & polished ceramic floor/wall tiles (`will_marble_highres`, `fs_tiles_floor*`,
+    //    `whitetile`, `sn_walltile1`, `cafe_lino1`).
+    if leaf.contains("marble")
+        || leaf.contains("whitetile")
+        || leaf.contains("tiles_floor")
+        || leaf.contains("walltile")
+        || leaf.contains("cafe_lino")
+        || (leaf.contains("tile") && urt_mat == urt_surf_mat::CERAMIC_TILE)
+    {
+        return ("castle/marble_tile".to_string(), sim_flags);
+    }
+
+    // 10. Gothic stained glass (Abbey/medieval windows) vs modern/orbital/urban glass & windows.
+    if leaf.contains("abbeywindow")
+        || leaf.contains("tudorwindow")
+        || leaf.contains("stained")
+        || leaf.contains("glass_abbey")
+    {
+        return ("castle/stained_glass".to_string(), sim_flags);
+    }
+    if leaf.contains("glass") || leaf.contains("window") || leaf.contains("mirror") {
+        // Note: `cow_windowthing2` (plaster frame) and `window_sl5` (brick surround) carry explicit
+        // UrT plaster/brick flags; respect those structural surrounds while mapping true glass panes cleanly.
+        if urt_mat == urt_surf_mat::BRICK {
+            return ("brick/industrial".to_string(), sim_flags);
+        }
+        if urt_mat == urt_surf_mat::PLASTER || urt_mat == urt_surf_mat::STUCCO_WALL {
+            return ("concrete/platform_clean".to_string(), sim_flags);
+        }
+        if urt_mat == urt_surf_mat::WOOD_SOLID || urt_mat == urt_surf_mat::WOOD_HOLLOW {
+            return ("castle/oak_timber".to_string(), sim_flags);
+        }
+        let mat = if leaf.contains("dark")
+            || leaf.contains("shiny")
+            || leaf.contains("blinds")
+            || leaf.contains("ind-window")
+            || leaf.contains("building_window")
+            || urt_mat == urt_surf_mat::GLASS
+        {
+            "metal/trim_dark"
+        } else {
+            "concrete/platform_clean"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 11. Military/cargo crates & shipping boxes (`crate*`, `boforsAT4box`, `fs_box7_*`, `fs_fosters_box*`).
+    if leaf.contains("crate")
+        || leaf.contains("pallet")
+        || leaf.contains("at4box")
+        || leaf.contains("fosters_box")
+        || leaf.starts_with("fs_box")
+        || dir.contains("crate")
+    {
+        return ("wood/crate_military".to_string(), sim_flags);
+    }
+
+    // 12. Doors: distinguish steel industrial/roll-up/garage/sci-fi doors vs wooden Abbey/Casa doors.
+    if leaf.contains("door") || leaf.contains("gar_dr") {
+        let is_wood_door = leaf.contains("wood")
+            || urt_mat == urt_surf_mat::WOOD_SOLID
+            || urt_mat == urt_surf_mat::WOOD_HOLLOW
+            || dir.contains("abbey")
+            || dir.contains("sweetnutz")
+            || dir.contains("aamjs_door")
+            || leaf == "door1";
+        let mat = if is_wood_door {
+            "castle/oak_timber"
+        } else {
+            "metal/walljump_panel"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 13. Architectural wood beams, half-timbered trim, shutters, fences, utility poles, benches, trees, furniture.
+    if leaf.contains("wood")
+        || leaf.contains("plank")
+        || leaf.contains("timber")
+        || leaf.contains("blinds")
+        || leaf.contains("stockade")
+        || leaf.contains("telepole")
+        || leaf.contains("bench")
+        || leaf.contains("stamm")
+        || leaf.contains("trunk")
+        || leaf.contains("bark")
+        || leaf.contains("chair")
+        || leaf.contains("desk")
+        || leaf.contains("table")
+        || leaf.contains("marketstall")
+        || urt_mat == urt_surf_mat::WOOD_SOLID
+        || urt_mat == urt_surf_mat::WOOD_HOLLOW
+    {
+        return ("castle/oak_timber".to_string(), sim_flags);
+    }
+
+    // 14. Dressed stone / fieldstone / ashlar stone walls (`abbey2_fieldstone*`, `ut_stonewall1`,
+    //     `abbey2_sn_stone`, `abbey2_brick1_stone`) vs red/tan brick warehouses (`brick-med-tan`, `rtbricb*`,
+    //     `will_brick*`, `wcow_brick*`, `brock_2a`, `sn_brick*`).
+    if leaf.contains("fieldstone")
+        || leaf.contains("stonewall")
+        || leaf.contains("ashlar")
+        || leaf.contains("brick1_stone")
+        || leaf.contains("sn_stone")
+    {
+        return ("castle/ashlar_limestone".to_string(), sim_flags);
+    }
+    if leaf.contains("brick")
+        || leaf.contains("bricb")
+        || leaf.contains("brock_")
+        || leaf.contains("masonry")
+        || urt_mat == urt_surf_mat::BRICK
+    {
+        return ("brick/industrial".to_string(), sim_flags);
+    }
+
+    // 15. Foliage, grass, ivy, moss & courtyard dirt borders.
+    if leaf.contains("grass")
+        || leaf.contains("ivy")
+        || leaf.contains("moss")
+        || leaf.contains("flower")
+        || leaf.contains("lilly")
+        || leaf.contains("rose")
+        || leaf.contains("palm")
+        || leaf.contains("branch")
+        || leaf.contains("fern")
+        || leaf.contains("leaf")
+        || leaf.contains("tree")
+        || leaf.starts_with("green_")
+        || urt_mat == urt_surf_mat::GRASS
+    {
+        return ("castle/moss_stone".to_string(), sim_flags);
+    }
+    if leaf.contains("dirt") || urt_mat == urt_surf_mat::DIRT {
+        return ("castle/cobblestone".to_string(), sim_flags);
+    }
+
+    // 16. Dark structural metal: railings, fences, pipes, catwalks, chainlink, trusses, gunnebo, vehicles, equipment.
+    if leaf.contains("rail")
+        || leaf.contains("fence")
+        || leaf.contains("chainlink")
+        || leaf.contains("pipe")
+        || leaf.contains("truss")
+        || leaf.contains("beam")
+        || leaf.contains("gunnebo")
+        || leaf.contains("pewter")
+        || leaf.contains("powerline")
+        || leaf.contains("jeep")
+        || leaf.contains("fork_")
+        || leaf.contains("gmc_van")
+        || leaf.contains("trash")
+        || leaf.contains("lamp")
+        || leaf.contains("at4")
+        || leaf.contains("server")
+        || leaf.contains("highlift")
+        || leaf.contains("fueltank")
+        || leaf.contains("sat1")
+        || leaf.contains("br_cans")
+        || dir.contains("satdish")
+        || dir.contains("copymachine")
+        || dir.contains("phones")
+        || (dir.contains("esa_o") && (leaf.contains("trim") || leaf.contains("solaire")))
+        || urt_mat == urt_surf_mat::METAL_THIN
+        || urt_mat == urt_surf_mat::METAL_HOLLOW
+    {
+        return ("metal/trim_dark".to_string(), sim_flags);
+    }
+
+    // 17. Industrial sheet metal, steel bulkheads, wall-jump panels, non-slip metal plates, vents, consoles.
+    if leaf.contains("walljump")
+        || leaf.contains("bulkhead")
+        || leaf.contains("steel")
+        || leaf.contains("metal")
+        || leaf.contains("none_slip")
+        || leaf.contains("panel")
+        || leaf.contains("grate")
+        || leaf.contains("plate")
+        || leaf.contains("iron")
+        || leaf.contains("vent")
+        || leaf.contains("airco")
+        || leaf.contains("acsides")
+        || leaf.contains("supercomp")
+        || leaf.contains("powerbox")
+        || leaf.contains("rocketside")
+        || leaf.contains("highway-side")
+        || leaf.contains("keyboard")
+        || (q3_surf_flags & q3_surface::SURF_METALSTEPS) != 0
+        || urt_mat == urt_surf_mat::METAL_SOLID
+    {
+        return ("metal/walljump_panel".to_string(), sim_flags);
+    }
+
+    // 18. Tapestries, carpets, statues & ornate props.
+    if leaf.contains("carpet") || leaf.contains("banner") || leaf.contains("tapestry") {
+        return ("castle/crimson_banner".to_string(), sim_flags);
+    }
+    if leaf.contains("statue") || leaf.contains("david_") || leaf.contains("urns") {
+        return ("castle/gold_relic".to_string(), sim_flags);
+    }
+
+    // 19. Abbey & Casa warm sandstone / Mediterranean plaster walls.
+    if dir.contains("abbey")
         || leaf.contains("abbey")
-        || leaf.contains("azt")
+        || leaf.contains("sand")
         || leaf.contains("stone")
-        || leaf.contains("marble")
         || leaf.contains("temple")
-        || leaf.contains("rock")
-        || leaf.contains("cliff")
         || leaf.contains("desert")
         || leaf.contains("ruin")
     {
-        "sandstone/abbey_stone"
-    } else if leaf.contains("glass")
-        || leaf.contains("water")
+        return ("sandstone/abbey_stone".to_string(), sim_flags);
+    }
+    if dir.contains("sweetnutz") {
+        let mat = if urt_mat == urt_surf_mat::CONCRETE || leaf.contains("concrete") {
+            "concrete/urban_wall"
+        } else if urt_mat == urt_surf_mat::STONE || urt_mat == urt_surf_mat::GRAVEL {
+            "castle/ashlar_limestone"
+        } else if leaf.contains("stair") {
+            "concrete/floor_grid"
+        } else {
+            // Mediterranean stucco/plaster walls in ut4_casa (`sn_wall*`, `sn_walltrim*`)
+            "sandstone/abbey_stone"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 20. Orbital (`esa_O`, `codey1`, `ut4_suburbs`, `urban_terror`) clean sci-fi panels & hull surfaces.
+    if dir.contains("esa_o") || dir.contains("codey1") {
+        let mat = if leaf.contains("dark") || leaf == "paintgrayd" || leaf.contains("holken") {
+            "metal/trim_dark"
+        } else if leaf.contains("leather") {
+            "concrete/urban_wall"
+        } else {
+            "concrete/platform_clean"
+        };
+        return (mat.to_string(), sim_flags);
+    }
+
+    // 21. Urban concrete floors, sidewalks, ceilings, plaster & poured concrete walls.
+    if leaf.contains("sidewalk")
+        || leaf.contains("floor")
+        || leaf.contains("ground")
+        || leaf.contains("grid")
+        || leaf.contains("tile")
+    {
+        return ("concrete/floor_grid".to_string(), sim_flags);
+    }
+    if leaf.contains("plaster")
+        || leaf.contains("sheetrock")
+        || leaf.contains("ceil")
+        || leaf.contains("textured_white")
+        || leaf.contains("whitewall")
+        || leaf.contains("wallpaper")
+        || leaf.contains("wpink")
+        || leaf.contains("fluro")
+        || leaf.contains("uplight")
+        || leaf.contains("lightshade")
         || leaf.contains("platform")
         || leaf.contains("catwalk")
         || leaf.contains("deck")
@@ -239,28 +574,40 @@ pub fn map_shader_to_semantic_material(shader_name: &str, q3_surf_flags: u32) ->
         || leaf.contains("ledge")
         || leaf.contains("pad")
         || leaf.contains("block")
-        || base.contains("glass/")
+        || urt_mat == urt_surf_mat::PLASTER
+        || urt_mat == urt_surf_mat::STUCCO_WALL
+        || urt_mat == urt_surf_mat::CARPET_FABRIC
     {
-        "concrete/platform_clean"
-    } else if leaf.contains("floor")
-        || leaf.contains("ground")
-        || leaf.contains("grid")
-        || leaf.contains("tile")
-        || leaf.contains("ceil")
+        return ("concrete/platform_clean".to_string(), sim_flags);
+    }
+    if leaf.contains("conc")
+        || leaf.contains("cement")
+        || leaf.contains("wall")
+        || urt_mat == urt_surf_mat::CONCRETE
     {
-        "concrete/floor_grid"
-    } else if leaf.contains("wall") || leaf.contains("concrete") {
-        "concrete/urban_wall"
-    } else if base.contains("wood/") {
-        "wood/crate_military"
-    } else if base.contains("brick/") {
-        "brick/industrial"
-    } else if base.contains("metal/") || base.contains("tech/") {
-        "metal/trim_dark"
-    } else if base.contains("sand/") || base.contains("stone/") || base.contains("abbey/") {
-        "sandstone/abbey_stone"
-    } else {
-        "concrete/urban_wall"
+        return ("concrete/urban_wall".to_string(), sim_flags);
+    }
+
+    // 22. Remaining UrT material flag fallbacks + directory fallbacks.
+    let material_id = match urt_mat {
+        urt_surf_mat::STONE => "castle/ashlar_limestone",
+        urt_surf_mat::GRAVEL => "castle/cobblestone",
+        urt_surf_mat::CERAMIC_TILE => "castle/marble_tile",
+        _ => {
+            if base.contains("wood/") {
+                "castle/oak_timber"
+            } else if base.contains("brick/") {
+                "brick/industrial"
+            } else if base.contains("metal/") || base.contains("tech/") {
+                "metal/trim_dark"
+            } else if base.contains("sand/") || base.contains("stone/") || base.contains("abbey/") {
+                "sandstone/abbey_stone"
+            } else if dir.contains("ut_turnpike") && leaf == "green1" {
+                "metal/trim_dark"
+            } else {
+                "concrete/urban_wall"
+            }
+        }
     };
 
     (material_id.to_string(), sim_flags)

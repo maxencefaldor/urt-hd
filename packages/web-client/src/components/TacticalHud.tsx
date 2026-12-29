@@ -196,6 +196,11 @@ export const TacticalHud: Component<TacticalHudProps> = (props) => {
           <div class="hud-pill map-pill hud-desktop-only">
             {props.hud.activeMapName}
           </div>
+          <Show when={props.hud.teleporterCount > 0}>
+            <div class="hud-pill tp-pill hud-desktop-only">
+              {props.hud.teleporterCount} TELEPORTERS
+            </div>
+          </Show>
           <div class="hud-pill hud-desktop-only">
             PACK: {props.activePackName} [P]
           </div>

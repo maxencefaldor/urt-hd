@@ -182,6 +182,12 @@ body,
   font-weight: 700;
 }
 
+.hud-pill.tp-pill {
+  border-color: rgba(54, 226, 255, 0.45);
+  color: var(--accent-cyan);
+  font-weight: 700;
+}
+
 .hud-pill .dot {
   width: 7px;
   height: 7px;
@@ -1640,6 +1646,95 @@ body,
   border-radius: 5px;
   background: var(--accent-cyan);
   color: #041018;
+}
+
+.map-card-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.map-tp-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(54, 226, 255, 0.16);
+  border: 1px solid rgba(54, 226, 255, 0.42);
+  color: var(--accent-cyan);
+  white-space: nowrap;
+}
+
+.sandbox-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Non-blocking Map Streaming / Boot Loading Indicator */
+.map-loading-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at center, rgba(10, 16, 26, 0.88), rgba(5, 8, 13, 0.96));
+  z-index: 40;
+  pointer-events: none;
+}
+
+.map-loading-toast {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  pointer-events: none;
+}
+
+.map-loading-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(54, 226, 255, 0.42);
+  border-radius: 12px;
+  padding: 12px 18px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+}
+
+.map-loading-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2.5px solid rgba(54, 226, 255, 0.25);
+  border-top-color: var(--accent-cyan);
+  animation: urtSpin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes urtSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.map-loading-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.map-loading-text strong {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-cyan);
 }
 
 .map-status-msg {

@@ -1,4 +1,8 @@
 export {
+  BrowserImageTextureLoader,
+  type BrowserImageLoaderOptions,
+} from "./browserImageLoader.js";
+export {
   Ktx2ExternalTextureLoader,
   type Ktx2LoaderOptions,
 } from "./ktx2Loader.js";
@@ -13,6 +17,7 @@ export {
   buildModularTslMaterial,
   createSharedLayerUniforms,
   type SharedLayerUniforms,
+  type TslMaterialOptions,
   type TslMaterialTextures,
 } from "./tslMaterialFactory.js";
 export {

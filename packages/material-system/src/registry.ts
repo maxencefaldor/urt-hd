@@ -1,11 +1,13 @@
 import * as THREE from "three";
 import type { MeshStandardNodeMaterial } from "three/webgpu";
+import { BrowserImageTextureLoader } from "./browserImageLoader.js";
 import { BUILTIN_TEXTURE_PACKS } from "./packs.js";
 import { generateProceduralPbrSet } from "./proceduralPbr.js";
 import {
   buildModularTslMaterial,
   createSharedLayerUniforms,
   type SharedLayerUniforms,
+  type TslMaterialOptions,
 } from "./tslMaterialFactory.js";
 import type {
   EnvironmentLightingPreset,
@@ -21,18 +23,38 @@ export interface ExternalTextureLoader {
 }
 
 interface CompiledSlotEntry {
+  materialId: string;
   material: MeshStandardNodeMaterial;
   textures: THREE.Texture[];
+  options?: TslMaterialOptions;
 }
 
 export type PackChangeListener = (pack: TexturePackManifest) => void;
 
 /**
+ * Legacy pack ID aliases so older map catalogs / saved preferences resolve seamlessly
+ * to our streamlined 3-pack photogrammetry lineup without throwing on hot-swap.
+ */
+const LEGACY_PACK_ALIASES: Record<string, string> = {
+  "citadel-royal-pbr": "photoreal-pbr",
+  "urban-tactical-pbr": "photoreal-pbr",
+  "desert-abbey-pbr": "photoreal-pbr",
+};
+
+function makeSlotKey(materialId: string, options?: TslMaterialOptions): string {
+  if (!options?.lightMap) return materialId;
+  const intensity = options.lightMapIntensity ?? 1.0;
+  return `${materialId}::lm:${options.lightMap.uuid}:${intensity}`;
+}
+
+/**
  * Central modular PBR Material Registry.
  * - Resolves SemanticMaterialIds ("concrete/urban_wall") -> compiled WebGPU/TSL NodeMaterials.
- * - Tracks every scene mesh bound to each semantic slot so swapping Texture Packs or
- *   Quality Tiers updates the entire arena instantaneously with zero page reload and clean VRAM disposal.
- * - Supports external KTX2 / PNG / WebP loaders alongside procedural high-res PBR packs.
+ * - Automatically attaches `BrowserImageTextureLoader` in browser environments so Poly Haven
+ *   CC0 photogrammetry PBR maps stream in with zero extra boilerplate.
+ * - Tracks every scene mesh bound to each semantic slot (and optional BSP baked lightmap) so
+ *   swapping Texture Packs or Quality Tiers updates the entire arena instantaneously with clean
+ *   VRAM disposal.
  */
 export class MaterialRegistry {
   private packs = new Map<string, TexturePackManifest>();
@@ -43,21 +65,30 @@ export class MaterialRegistry {
 
   private compiledSlots = new Map<string, CompiledSlotEntry>();
   private boundMeshes = new Map<string, Set<THREE.Mesh>>();
+  private slotMetadata = new Map<string, { materialId: string; options?: TslMaterialOptions }>();
   private listeners = new Set<PackChangeListener>();
   private externalLoader?: ExternalTextureLoader;
+  private generation = 0;
 
-  constructor(initialPackId = "urban-tactical-pbr", qualityTier: QualityTier = "high") {
+  constructor(initialPackId = "photoreal-pbr", qualityTier: QualityTier = "high") {
     for (const pack of BUILTIN_TEXTURE_PACKS) {
       this.packs.set(pack.id, pack);
     }
-    const found = this.packs.get(initialPackId) ?? BUILTIN_TEXTURE_PACKS[0]!;
+    const resolvedId = this.resolvePackId(initialPackId);
+    const found = this.packs.get(resolvedId) ?? BUILTIN_TEXTURE_PACKS[0]!;
     this.activePack = found;
     this.qualityTier = qualityTier;
     this.modifiers = { ...found.defaultModifiers };
     this.uniforms = createSharedLayerUniforms(this.modifiers);
+
+    // Auto-attach browser image loader so real Poly Haven CC0 photogrammetry PBR maps
+    // stream automatically whenever a pack defines `external` channels.
+    if (typeof window !== "undefined") {
+      this.externalLoader = new BrowserImageTextureLoader({ anisotropy: 8 });
+    }
   }
 
-  /** Attach an optional KTX2/Basis Universal or CDN texture loader for external texture packs. */
+  /** Attach a custom external texture loader (e.g. `Ktx2ExternalTextureLoader` for Basis KTX2). */
   setExternalLoader(loader: ExternalTextureLoader): void {
     this.externalLoader = loader;
   }
@@ -120,33 +151,48 @@ export class MaterialRegistry {
     return () => this.listeners.delete(listener);
   }
 
-  /** Resolves a semantic material ID and binds the mesh for automatic future pack hot-swaps. */
-  bindMesh(mesh: THREE.Mesh, materialId: SemanticMaterialId): MeshStandardNodeMaterial {
-    const mat = this.getMaterial(materialId);
+  /**
+   * Resolves a semantic material ID and binds the mesh for automatic future pack hot-swaps
+   * and async photogrammetry texture upgrades. Optionally binds a baked BSP lightmap (`uv1`).
+   */
+  bindMesh(
+    mesh: THREE.Mesh,
+    materialId: SemanticMaterialId,
+    options?: TslMaterialOptions,
+  ): MeshStandardNodeMaterial {
+    const slotKey = makeSlotKey(materialId, options);
+    const mat = this.getMaterial(materialId, options);
     mesh.material = mat;
-    let set = this.boundMeshes.get(materialId);
+    let set = this.boundMeshes.get(slotKey);
     if (!set) {
       set = new Set();
-      this.boundMeshes.set(materialId, set);
+      this.boundMeshes.set(slotKey, set);
     }
     set.add(mesh);
+    if (!this.slotMetadata.has(slotKey)) {
+      this.slotMetadata.set(slotKey, { materialId, options });
+    }
     return mat;
   }
 
-  /** Returns (or lazily synthesizes) the live TSL NodeMaterial for a semantic slot. */
-  getMaterial(materialId: SemanticMaterialId): MeshStandardNodeMaterial {
-    const existing = this.compiledSlots.get(materialId);
+  /** Returns (or lazily compiles) the live TSL NodeMaterial for a semantic slot. */
+  getMaterial(
+    materialId: SemanticMaterialId,
+    options?: TslMaterialOptions,
+  ): MeshStandardNodeMaterial {
+    const slotKey = makeSlotKey(materialId, options);
+    const existing = this.compiledSlots.get(slotKey);
     if (existing) {
       return existing.material;
     }
 
     const slot = this.resolveSlotDefinition(materialId);
-    const entry = this.compileSlotSync(slot);
-    this.compiledSlots.set(materialId, entry);
+    const entry = this.compileSlotSync(materialId, slot, options);
+    this.compiledSlots.set(slotKey, entry);
 
-    // If the pack specifies external KTX2/WebP URLs and an external loader is attached, stream them in
+    // Stream real scanned photogrammetry textures asynchronously onto the GPU when configured
     if (slot.external && this.externalLoader) {
-      void this.upgradeSlotWithExternalTextures(materialId, slot);
+      void this.upgradeSlotWithExternalTextures(slotKey, materialId, slot, options);
     }
 
     return entry.material;
@@ -154,7 +200,8 @@ export class MaterialRegistry {
 
   /** Hot-swaps the active Texture Pack across all bound arena meshes with clean GPU memory disposal. */
   applyPack(packId: string, applyDefaultModifiers = true): TexturePackManifest {
-    const nextPack = this.packs.get(packId);
+    const resolvedId = this.resolvePackId(packId);
+    const nextPack = this.packs.get(resolvedId);
     if (!nextPack) {
       throw new Error(`Unknown texture pack: ${packId}`);
     }
@@ -179,6 +226,7 @@ export class MaterialRegistry {
   }
 
   dispose(): void {
+    this.generation += 1;
     for (const entry of this.compiledSlots.values()) {
       entry.material.dispose();
       for (const tex of entry.textures) {
@@ -187,7 +235,13 @@ export class MaterialRegistry {
     }
     this.compiledSlots.clear();
     this.boundMeshes.clear();
+    this.slotMetadata.clear();
     this.listeners.clear();
+  }
+
+  private resolvePackId(packId: string): string {
+    if (this.packs.has(packId)) return packId;
+    return LEGACY_PACK_ALIASES[packId] ?? packId;
   }
 
   private resolveSlotDefinition(materialId: string): MaterialSlotDefinition {
@@ -202,47 +256,92 @@ export class MaterialRegistry {
     return first;
   }
 
-  private compileSlotSync(slot: MaterialSlotDefinition): CompiledSlotEntry {
-    const generated = generateProceduralPbrSet(slot.procedural, this.qualityTier);
-    const material = buildModularTslMaterial(slot, generated, this.uniforms);
+  private compileSlotSync(
+    materialId: string,
+    slot: MaterialSlotDefinition,
+    options?: TslMaterialOptions,
+  ): CompiledSlotEntry {
+    // Use a fast low-res instant placeholder when external photogrammetry maps will stream right in
+    const synthTier: QualityTier = slot.external && this.externalLoader ? "low" : this.qualityTier;
+    const generated = generateProceduralPbrSet(slot.procedural, synthTier);
+    const material = buildModularTslMaterial(slot, generated, this.uniforms, options);
     return {
+      materialId,
       material,
       textures: [generated.albedo, generated.normal, generated.orm],
+      options,
     };
   }
 
   private async upgradeSlotWithExternalTextures(
+    slotKey: string,
     materialId: string,
     slot: MaterialSlotDefinition,
+    options?: TslMaterialOptions,
   ): Promise<void> {
     if (!slot.external || !this.externalLoader) return;
+    const targetGeneration = this.generation;
     const targetPackId = this.activePack.id;
+    const needsFallback = !slot.external.normalUrl || !slot.external.ormUrl;
+
     try {
-      const generated = generateProceduralPbrSet(slot.procedural, this.qualityTier);
-      const [albedo, normal, orm] = await Promise.all([
+      const [albedo, loadedNormal, loadedOrm] = await Promise.all([
         this.externalLoader.load(slot.external.albedoUrl, true),
         slot.external.normalUrl
           ? this.externalLoader.load(slot.external.normalUrl, false)
-          : Promise.resolve(generated.normal),
+          : Promise.resolve(null),
         slot.external.ormUrl
           ? this.externalLoader.load(slot.external.ormUrl, false)
-          : Promise.resolve(generated.orm),
+          : Promise.resolve(null),
       ]);
-      // Guard against pack swap during async download
-      if (this.activePack.id !== targetPackId) {
+
+      // Guard against pack swap, quality tier rebuild, or registry disposal during async fetch
+      if (this.generation !== targetGeneration || this.activePack.id !== targetPackId) {
         albedo.dispose();
-        normal.dispose();
-        orm.dispose();
-        generated.albedo.dispose();
+        loadedNormal?.dispose();
+        loadedOrm?.dispose();
         return;
       }
-      const upgradedMat = buildModularTslMaterial(slot, { albedo, normal, orm }, this.uniforms);
-      const old = this.compiledSlots.get(materialId);
-      this.compiledSlots.set(materialId, {
+
+      let normal = loadedNormal;
+      let orm = loadedOrm;
+      if (needsFallback && (!normal || !orm)) {
+        const fallback = generateProceduralPbrSet(slot.procedural, this.qualityTier);
+        fallback.albedo.dispose();
+        if (normal) {
+          fallback.normal.dispose();
+        } else {
+          normal = fallback.normal;
+        }
+        if (orm) {
+          fallback.orm.dispose();
+        } else {
+          orm = fallback.orm;
+        }
+      }
+
+      const upgradedMat = buildModularTslMaterial(
+        slot,
+        { albedo, normal: normal!, orm: orm! },
+        this.uniforms,
+        options,
+      );
+
+      const old = this.compiledSlots.get(slotKey);
+      // Preserve direct `mat.lightMap` assignment if caller attached one after bindMesh()
+      if (!options?.lightMap && old?.material.lightMap) {
+        upgradedMat.lightMap = old.material.lightMap;
+        upgradedMat.lightMapIntensity = old.material.lightMapIntensity;
+      }
+
+      this.compiledSlots.set(slotKey, {
+        materialId,
         material: upgradedMat,
-        textures: [albedo, normal, orm],
+        textures: [albedo, normal!, orm!],
+        options,
       });
-      const meshes = this.boundMeshes.get(materialId);
+
+      const meshes = this.boundMeshes.get(slotKey);
       if (meshes) {
         for (const m of meshes) {
           m.material = upgradedMat;
@@ -253,16 +352,19 @@ export class MaterialRegistry {
         for (const t of old.textures) t.dispose();
       }
     } catch {
-      // Gracefully keep procedural PBR fallback if external CDN asset is unreachable
+      // Gracefully keep procedural PBR fallback if external asset cannot be fetched
     }
   }
 
   private rebuildAllBoundMaterials(): void {
+    this.generation += 1;
     const oldEntries = Array.from(this.compiledSlots.values());
     this.compiledSlots.clear();
 
-    for (const [materialId, meshes] of this.boundMeshes.entries()) {
-      const freshMat = this.getMaterial(materialId);
+    for (const [slotKey, meshes] of this.boundMeshes.entries()) {
+      const meta = this.slotMetadata.get(slotKey);
+      const materialId = meta?.materialId ?? slotKey;
+      const freshMat = this.getMaterial(materialId, meta?.options);
       for (const mesh of meshes) {
         mesh.material = freshMat;
       }

@@ -1,0 +1,15 @@
+Poly Haven CC0 HDRI Skyboxes & IBL Environment Maps
+===================================================
+
+All equirectangular Radiance HDR (`.hdr`) environment maps in this directory are
+sourced from Poly Haven (https://polyhaven.com) and are dedicated to the Public
+Domain under the Creative Commons Zero (CC0 1.0 Universal) license:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Included Poly Haven HDRI Assets:
+- kloofendal_48d_partly_cloudy_puresky_1k.hdr
+    Asset: Kloofendal 48d Partly Cloudy (Pure Sky) — 1K Radiance HDR
+    Source: https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
+- overcast_soil_puresky_1k.hdr
+    Asset: Overcast Soil (Pure Sky) — 1K Radiance HDR
+    Source: https://polyhaven.com/a/overcast_soil_puresky

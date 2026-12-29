@@ -1,0 +1,35 @@
+# 3D Weapon Models — License & Attribution
+
+All `.glb` 3D weapon models in this directory are original works by **Quaternius** (Tomas Laulhe)
+released into the Public Domain under **CC0 1.0 Universal (CC0-1.0)**:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+## Upstream Packs & Provenance
+
+1. **Quaternius — Sci-Fi Modular Gun Pack** (License: CC0-1.0)
+   - Upstream pack page: https://quaternius.com/packs/scifimodularguns.html
+   - GLB mirror: https://github.com/trebeljahr/quaternius-showcase (`public/glb/modular_sci_fi_guns_pack/`)
+   - Files:
+     - `ar_lr300.glb` (source: `AR_1.glb`) — LR-300 assault rifle
+     - `ar_m4a1.glb` (source: `AR_2.glb`) — M4A1 carbine
+     - `ar_g36.glb` (source: `AR_3.glb`) — G36 assault rifle
+     - `ar_ak103.glb` (source: `AR_6.glb`) — AK-103 assault rifle
+     - `lmg_negev.glb` (source: `AR_4.glb`) — IMI Negev LMG
+     - `sniper_sr8.glb` (source: `Sniper_1.glb`) — Remington SR-8 sniper rifle
+     - `sniper_psg1.glb` (source: `Sniper_3.glb`) — H&K PSG-1 marksman rifle
+     - `smg_mp5k.glb` (source: `SMG_1.glb`) — H&K MP5K / MAC-11 compact SMG
+     - `smg_ump45.glb` (source: `SMG_2.glb`) — H&K UMP45 / FN P90 tactical SMG
+     - `launcher_hk69.glb` (source: `Grenade_1.glb`) — H&K HK69 40mm grenade launcher
+     - `grenade_frag.glb` (source: `Grenade.glb`) — HE & Smoke grenades
+
+2. **Quaternius — Survival Pack** (License: CC0-1.0)
+   - Upstream pack page: https://quaternius.com/packs/survival.html
+   - GLB mirror: https://github.com/trebeljahr/quaternius-showcase (`public/glb/survival_pack/`)
+   - Files:
+     - `shotgun_spas12.glb` (source: `Shotgun_ShortStock.glb`) — Franchi SPAS-12 combat shotgun
+     - `pistol_beretta.glb` (source: `Pistol_1.glb`) — Beretta 92G / Glock 18 pistol
+     - `pistol_deagle.glb` (source: `Pistol_2.glb`) — IMI Desert Eagle .50 AE
+     - `knife_tactical.glb` (source: `Knife.glb`) — Tactical combat knife
+
+Materials are re-finished at runtime in `@urt-hd/renderer` with realistic military PBR finishes
+(anodized gunmetal, brushed stainless steel, olive drab, walnut, and matte polymer) for HDRI IBL lighting.

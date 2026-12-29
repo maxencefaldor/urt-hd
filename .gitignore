@@ -14,6 +14,9 @@ dist/
 # Generated WASM bindings (built via `pnpm build:wasm`)
 packages/web-client/src/wasm/
 
+# Extracted official Urban Terror maps (kept outside git; generate locally via tools/urt-oracle/extract_official_maps.py)
+packages/web-client/public/maps/official/
+
 # OS & Editors
 .DS_Store
 *.swp

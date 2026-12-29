@@ -9,7 +9,7 @@ use crate::combat::{
 use crate::config::{PhysicsConfig, TICK_DT};
 use crate::events::SimEvent;
 use crate::input::{buttons, PlayerInput};
-use crate::math::{angle_vectors, clip_velocity, Vec3};
+use crate::math::{angle_vectors, clip_velocity, Aabb, Vec3};
 use crate::pmove::pmove_step_with_events;
 use crate::state::{MovementMode, PlayerState};
 use crate::weapons::{
@@ -32,6 +32,24 @@ pub struct JumpCheckpoint {
     pub is_crouched: bool,
 }
 
+/// Native BSP `trigger_teleport` volume in Quake Units (Z-up) for jump maps (e.g. `ut42_bstjumps_u2`).
+/// When the player's bounding hull intersects `[min, max]`, the player is immediately teleported
+/// to `(dest_pos, dest_yaw)` with velocity zeroed cleanly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeleporterVolume {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub dest_pos: Vec3,
+    pub dest_yaw: f32,
+}
+
+impl TeleporterVolume {
+    #[inline]
+    pub fn bounds(&self) -> Aabb {
+        Aabb::new(self.min, self.max)
+    }
+}
+
 /// High-level deterministic game world shared by WASM client and authoritative server.
 /// Owns movement physics, all 17 UrT weapons & gear, projectiles, tactical smoke,
 /// locational combat bots, bleeding/bandaging, event stream, and Jump Mode checkpoints.
@@ -51,7 +69,10 @@ pub struct GameWorld {
     pub kill_feed: Vec<KillFeedEntry>,
     pub events: Vec<SimEvent>,
 
-    // Jump Mode checkpoint & timer
+    // Jump Mode checkpoint, native BSP teleporters & timer
+    pub teleporters: Vec<TeleporterVolume>,
+    pub noclip: bool,
+    pub god_mode: bool,
     pub checkpoint: Option<JumpCheckpoint>,
     pub jump_timer_ticks: u32,
     pub jump_timer_running: bool,
@@ -105,6 +126,9 @@ impl GameWorld {
             decals: Vec::new(),
             kill_feed: Vec::new(),
             events: Vec::new(),
+            teleporters: Vec::new(),
+            noclip: false,
+            god_mode: false,
             checkpoint: None,
             jump_timer_ticks: 0,
             jump_timer_running: true,
@@ -468,19 +492,58 @@ impl GameWorld {
         self.set_config(cfg);
     }
 
+    pub fn set_teleporters(&mut self, teleporters: Vec<TeleporterVolume>) {
+        self.teleporters = teleporters;
+    }
+
+    pub fn set_noclip(&mut self, enabled: bool) {
+        if self.noclip == enabled {
+            return;
+        }
+        self.noclip = enabled;
+        self.player.vel = Vec3::ZERO;
+        self.player.horizontal_speed = 0.0;
+        self.player.on_ground = false;
+        self.player.mode = MovementMode::Airborne;
+    }
+
+    pub fn set_god_mode(&mut self, enabled: bool) {
+        self.god_mode = enabled;
+        if enabled {
+            self.player.health = 100.0;
+            self.player.bleed_stacks = 0;
+            self.player.limp_ticks = 0;
+            self.player.stamina = self.cfg.stamina_max;
+            self.player.is_exhausted = false;
+        }
+    }
+
     /// Executes one complete deterministic 125Hz (`8ms`) world simulation tick.
     pub fn step_tick(&mut self, input: &PlayerInput) {
         let dt = TICK_DT;
 
-        // 1. Sync weapon weight speed multiplier and run UrT 4.3 movement physics
-        self.player.weapon_speed_mult = self.weapon_state.active_spec().weight_speed_mult;
-        pmove_step_with_events(
-            &mut self.player,
-            input,
-            &self.world,
-            &self.cfg,
-            &mut self.events,
-        );
+        // 1. Sync weapon weight speed multiplier and run UrT 4.3 movement physics (or free-fly noclip)
+        if self.noclip {
+            self.step_noclip(input, dt);
+        } else {
+            self.player.weapon_speed_mult = self.weapon_state.active_spec().weight_speed_mult;
+            pmove_step_with_events(
+                &mut self.player,
+                input,
+                &self.world,
+                &self.cfg,
+                &mut self.events,
+            );
+            self.check_teleporters();
+        }
+
+        if self.god_mode {
+            self.player.health = 100.0;
+            self.player.bleed_stacks = 0;
+            self.player.limp_ticks = 0;
+            self.player.stamina = self.cfg.stamina_max;
+            self.player.is_exhausted = false;
+        }
 
         if self.jump_timer_running {
             self.jump_timer_ticks = self.jump_timer_ticks.saturating_add(1);
@@ -518,6 +581,65 @@ impl GameWorld {
             let excess = self.kill_feed.len() - MAX_KILL_FEED;
             self.kill_feed.drain(0..excess);
         }
+    }
+
+    fn step_noclip(&mut self, input: &PlayerInput, dt: f32) {
+        self.player.tick = input.tick;
+        self.player.yaw = input.yaw;
+        self.player.pitch = input.pitch.clamp(-1.5533, 1.5533);
+        self.player.just_jumped = false;
+        self.player.just_wall_jumped = false;
+        self.player.just_landed_speed = 0.0;
+        self.player.on_ground = false;
+        self.player.mode = MovementMode::Airborne;
+
+        let (fwd, right, _) = angle_vectors(self.player.yaw, self.player.pitch);
+        let mut wish = fwd
+            .mul(input.forward.clamp(-1.0, 1.0))
+            .add(right.mul(input.right.clamp(-1.0, 1.0)));
+        if input.has_button(buttons::JUMP) {
+            wish.z += 1.0;
+        }
+        if input.has_button(buttons::CROUCH) {
+            wish.z -= 1.0;
+        }
+
+        let fly_speed = if input.has_button(buttons::SPRINT) {
+            960.0
+        } else {
+            480.0
+        };
+        let vel = wish.normalize_or_zero().mul(fly_speed);
+        self.player.vel = vel;
+        self.player.pos = self.player.pos.add(vel.mul(dt));
+        self.player.horizontal_speed = vel.length_2d();
+        self.player.view_height = self.cfg.stand_view_height;
+    }
+
+    fn check_teleporters(&mut self) -> bool {
+        if self.teleporters.is_empty() {
+            return false;
+        }
+        let player_aabb = Aabb::new(
+            self.player.pos.add(self.cfg.hull_mins),
+            self.player.pos.add(self.player.current_hull_maxs(&self.cfg)),
+        );
+        for tp in &self.teleporters {
+            if player_aabb.intersects(tp.bounds()) {
+                self.player.pos = tp.dest_pos;
+                self.player.yaw = tp.dest_yaw;
+                self.player.vel = Vec3::ZERO;
+                self.player.horizontal_speed = 0.0;
+                self.player.on_ground = false;
+                self.player.mode = MovementMode::Airborne;
+                self.player.wall_jumps_used = 0;
+                self.player.wall_jump_cooldown = 0;
+                self.player.landing_slow_ticks = 0;
+                self.player.tracking_jump = false;
+                return true;
+            }
+        }
+        false
     }
 
     fn step_player_medical(&mut self, input: &PlayerInput) {
@@ -1895,5 +2017,80 @@ mod tests {
         assert!(events.contains(&SimEvent::WallJump { chain: 1 }));
         assert!(events.contains(&SimEvent::WallJump { chain: 2 }));
         assert!(events.contains(&SimEvent::WallJump { chain: 3 }));
+    }
+
+    #[test]
+    fn bsp_teleporter_volume_teleports_player_and_zeros_velocity() {
+        let mut gw = GameWorld::with_arena_and_config(flat_arena(), PhysicsConfig::urt_jump_mode());
+        gw.teleporters.push(TeleporterVolume {
+            min: Vec3::new(90.0, -64.0, 0.0),
+            max: Vec3::new(140.0, 64.0, 96.0),
+            dest_pos: Vec3::new(600.0, -250.0, 128.0),
+            dest_yaw: 1.5708,
+        });
+
+        // Sprint straight into the teleporter portal along +X
+        let mut teleported = false;
+        for tick in 1..=100 {
+            gw.step_tick(&PlayerInput {
+                tick,
+                forward: 1.0,
+                buttons: buttons::SPRINT,
+                ..Default::default()
+            });
+            if (gw.player.pos.x - 600.0).abs() < 1e-3 && (gw.player.pos.y + 250.0).abs() < 1e-3 {
+                teleported = true;
+                assert!((gw.player.pos.z - 128.0).abs() < 1e-3);
+                assert!((gw.player.yaw - 1.5708).abs() < 1e-3);
+                assert_eq!(gw.player.vel, Vec3::ZERO);
+                break;
+            }
+        }
+        assert!(teleported, "player hull intersecting TeleporterVolume must teleport cleanly");
+    }
+
+    #[test]
+    fn noclip_and_god_mode_work_cleanly() {
+        let mut arena = flat_arena();
+        // Solid wall directly in front of spawn at X = 40..80
+        arena.brushes.push(ConvexBrush::from_box(
+            2,
+            Vec3::new(40.0, -200.0, 0.0),
+            Vec3::new(80.0, 200.0, 256.0),
+            "concrete/urban_wall",
+            surface_flags::NONE,
+            None,
+        ));
+        let mut gw = GameWorld::with_arena_and_config(arena, PhysicsConfig::urt_authentic());
+
+        // God mode prevents fall damage/bleed/stamina loss
+        gw.set_god_mode(true);
+        gw.player.pos = Vec3::new(0.0, 0.0, 200.0);
+        gw.player.vel = Vec3::new(0.0, 0.0, -800.0);
+        for tick in 1..=60 {
+            gw.step_tick(&PlayerInput {
+                tick,
+                ..Default::default()
+            });
+        }
+        assert_eq!(gw.player.health, 100.0);
+        assert_eq!(gw.player.bleed_stacks, 0);
+        assert_eq!(gw.player.stamina, gw.cfg.stamina_max);
+
+        // Noclip flies cleanly right through the solid wall at X = 40..80
+        gw.set_noclip(true);
+        for tick in 61..=100 {
+            gw.step_tick(&PlayerInput {
+                tick,
+                forward: 1.0,
+                buttons: buttons::SPRINT,
+                ..Default::default()
+            });
+        }
+        assert!(
+            gw.player.pos.x > 120.0,
+            "noclip must pass straight through solid wall, got x={:.1}",
+            gw.player.pos.x
+        );
     }
 }

@@ -104,7 +104,7 @@ fn main() {
 
     let s = &loaded.stats;
     println!(
-        "[bsp-loader] '{}' -> '{}' (map=\"{}\", brushes={}/{}, tris={}, verts={}, meshes={}, patches={}, spawns={}, teleporters={}, hurt_triggers={}, lightmaps={}, json_bytes={})",
+        "[bsp-loader] '{}' -> '{}' (map=\"{}\", brushes={}/{}, tris={}, verts={}, meshes={}, shaders={}, patches={}, spawns={}, teleporters={}, hurt_triggers={}, lightmaps={}/{} atlas={}x{} png_b64={}B, json_bytes={})",
         input_path.display(),
         output_path.display(),
         loaded.map_name,
@@ -113,11 +113,16 @@ fn main() {
         s.total_triangles,
         s.total_vertices,
         s.render_mesh_batches,
+        loaded.shader_names.len(),
         s.patch_faces,
         s.spawn_count,
         s.teleporter_count,
         s.hurt_trigger_count,
+        s.lightmap_used_pages,
         s.lightmap_count,
+        loaded.lightmap_atlas_width,
+        loaded.lightmap_atlas_height,
+        loaded.lightmap_atlas_png_b64.len(),
         json.len()
     );
 }

@@ -26,38 +26,68 @@ import {
   type SmokeCloudSnapshot,
   type WeaponId,
 } from "@urt-hd/renderer";
-import { BUTTONS, InputController, type ControlScheme } from "./input.js";
+import { InputController, type ControlScheme } from "./input.js";
 import initWasm, { SimWorld } from "./wasm/sim_wasm.js";
+
+export type MapKind = "bsp" | "arena";
 
 export interface MapCatalogEntry {
   id: string;
   name: string;
   tagline: string;
   url: string | null;
+  kind: MapKind;
   defaultPackId: string;
 }
 
 export const MAP_CATALOG: readonly MapCatalogEntry[] = [
   {
-    id: "ut_citadel",
-    name: "Citadel of Saint-Aurelian",
-    tagline: "Enterable Castle FPS + 3 Hidden Easter Eggs",
-    url: "/maps/ut_citadel.json",
-    defaultPackId: "citadel-royal-pbr",
+    id: "ut4_abbey",
+    name: "Abbey (ut4_abbey)",
+    tagline: "Official 1:1 UrT 4.3.4 Mediterranean Monastery · Baked GI Lightmaps",
+    url: "/maps/official/ut4_abbey.json",
+    kind: "bsp",
+    defaultPackId: "photoreal-pbr",
+  },
+  {
+    id: "ut4_casa",
+    name: "Casa (ut4_casa)",
+    tagline: "Official 1:1 UrT 4.3.4 Italian Village · 6,685 Brushes · Baked GI",
+    url: "/maps/official/ut4_casa.json",
+    kind: "bsp",
+    defaultPackId: "photoreal-pbr",
+  },
+  {
+    id: "ut4_turnpike",
+    name: "Turnpike (ut4_turnpike)",
+    tagline: "Official 1:1 UrT 4.3.4 Industrial Complex · Baked GI",
+    url: "/maps/official/ut4_turnpike.json",
+    kind: "bsp",
+    defaultPackId: "photoreal-pbr",
+  },
+  {
+    id: "ut4_orbital",
+    name: "Orbital (ut4_orbital_sl)",
+    tagline: "Official 1:1 UrT Orbital Station · 102K Tris · Baked GI",
+    url: "/maps/official/ut4_orbital.json",
+    kind: "bsp",
+    defaultPackId: "photoreal-pbr",
+  },
+  {
+    id: "ut42_bstjumps_u2",
+    name: "BST Jumps (ut42_bstjumps_u2)",
+    tagline: "1:1 Jump Course · 80 Live Teleporters · Baked GI",
+    url: "/maps/official/ut42_bstjumps_u2.json",
+    kind: "bsp",
+    defaultPackId: "photoreal-pbr",
   },
   {
     id: "ut_calibration_yard",
     name: "Calibration Yard",
-    tagline: "125Hz Movement Course + 6 Live Bots",
+    tagline: "Built-in Offline Fallback Arena + 6 Live Bots",
     url: null,
-    defaultPackId: "urban-tactical-pbr",
-  },
-  {
-    id: "ut_turnpike_mini",
-    name: "Turnpike Mini",
-    tagline: "TrenchBroom Urban Courtyard & Bombsite",
-    url: "/maps/ut_turnpike_mini.json",
-    defaultPackId: "desert-abbey-pbr",
+    kind: "arena",
+    defaultPackId: "photoreal-pbr",
   },
 ];
 
@@ -256,6 +286,7 @@ export interface HudTelemetry {
   // World & Sandbox
   activeMapId: string;
   activeMapName: string;
+  teleporterCount: number;
   godMode: boolean;
   noclip: boolean;
   posX: number;
@@ -335,7 +366,8 @@ export interface GameSessionCallbacks {
   onLoadoutChanged?: (loadout: LoadoutStateDto) => void;
   onControlSchemeChanged?: (scheme: ControlScheme) => void;
   onAudioMuteChanged?: (muted: boolean) => void;
-  onMapChanged?: (mapId: string, mapName: string) => void;
+  onMapChanged?: (mapId: string, mapName: string, teleporterCount: number) => void;
+  onMapLoadProgress?: (statusLabel: string | null) => void;
   onSandboxFlagsChanged?: (godMode: boolean, noclip: boolean) => void;
 }
 
@@ -436,11 +468,11 @@ function copyPoseFromSnapshot(
 }
 
 /**
- * Orchestrates the 125Hz deterministic Rust/WASM simulation accumulator,
- * live multi-map loading (Citadel of Saint-Aurelian hero castle map, Calibration Yard,
- * Turnpike Mini & custom BSP JSON), WebGPU/TSL rendering with 5 PBR texture packs,
- * 3D weapon viewmodels, articulated bots, pooled combat VFX, 3D HRTF spatial audio,
- * God Mode, Free-Fly Noclip, and authentic UrT Classic controls.
+ * Orchestrates the 125Hz deterministic Rust/WASM UrT 4.3.4 simulation accumulator,
+ * 5 official 1:1 compiled UrT BSP maps (with baked GI lightmaps, Bezier patches, and
+ * native BVH collision + teleporters), WebGPU/TSL rendering with scanned Poly Haven CC0 PBR
+ * packs & HDRI skyboxes, pure UrT camera parity, 3D weapon viewmodels, articulated bots,
+ * pooled combat VFX, 3D HRTF spatial audio, and native Rust God Mode & Free-Fly Noclip.
  */
 export class GameSession {
   readonly registry: MaterialRegistry;
@@ -471,14 +503,11 @@ export class GameSession {
 
   // Multi-map & Sandbox state
   private calibrationArenaJson = "";
-  private activeMapId = "ut_citadel";
-  private activeMapName = "Citadel of Saint-Aurelian";
+  private activeMapId = "ut4_abbey";
+  private activeMapName = "Abbey (ut4_abbey)";
+  private teleporterCount = 0;
   private godMode = false;
   private noclip = false;
-  private flyX = 0;
-  private flyY = 0;
-  private flyZ = 28;
-  private flySpeed = 0;
 
   // Smooth zoom & combat VFX tracking
   private currentZoom = 1.0;
@@ -494,12 +523,15 @@ export class GameSession {
 
   constructor(canvas: HTMLCanvasElement, callbacks: GameSessionCallbacks) {
     this.callbacks = callbacks;
-    this.registry = new MaterialRegistry("citadel-royal-pbr", "high");
+    this.registry = new MaterialRegistry("photoreal-pbr", "high");
     this.engine = new RenderEngine({
       canvas,
       registry: this.registry,
       baseFov: 100,
     });
+    // Pure UrT 4.3.4 camera parity by default (rock-steady FOV + level horizon)
+    this.engine.cameraRig.setCameraFeedbackEnabled(false);
+
     this.audio = new TacticalAudioEngine({
       autoUnlock: true,
       enableUrbanReverb: true,
@@ -537,7 +569,9 @@ export class GameSession {
     loadout: LoadoutStateDto;
     activeMapId: string;
     activeMapName: string;
+    teleporterCount: number;
   }> {
+    this.callbacks.onMapLoadProgress?.("Initializing 125Hz WASM Engine & WebGPU...");
     const [, backend] = await Promise.all([initWasm(), this.engine.init()]);
 
     this.sim = new SimWorld();
@@ -545,10 +579,9 @@ export class GameSession {
     this.fixedDt = this.sim.tick_dt();
     this.calibrationArenaJson = this.sim.arena_json();
 
+    // Keep authentic UrT 4.3.4 defaults (infinite_stamina = false)
     const cfg = JSON.parse(this.sim.config_json()) as PhysicsConfigDto;
     this.currentConfig = cfg;
-    // Start in Jump/Sandbox infinite stamina mode by default (user can tap ∞ STAM off anytime)
-    this.patchPhysicsConfig({ infinite_stamina: true });
 
     const catalog = JSON.parse(this.sim.weapons_catalog_json()) as WeaponsCatalogDto;
     this.weaponsCatalog = catalog;
@@ -561,11 +594,11 @@ export class GameSession {
     this.currentLoadout = loadout;
     this.engine.viewmodel.setWeapon(this.sim.active_weapon_id());
 
-    // Boot directly into Citadel of Saint-Aurelian (fallback cleanly to Calibration Yard if offline)
+    // Boot directly into Official 1:1 Abbey (ut4_abbey), falling back cleanly to Calibration Yard if offline
     try {
-      await this.loadMap("ut_citadel");
+      await this.loadMap("ut4_abbey", true);
     } catch {
-      await this.loadMap("ut_calibration_yard");
+      await this.loadMap("ut_calibration_yard", true);
     }
 
     window.addEventListener("resize", this.onResize);
@@ -585,96 +618,131 @@ export class GameSession {
       loadout: this.getLoadout() ?? loadout,
       activeMapId: this.activeMapId,
       activeMapName: this.activeMapName,
+      teleporterCount: this.teleporterCount,
     };
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Live Map Switcher & Custom BSP / Arena Loader
+  // Live Official BSP Map Switcher & Custom BSP / Arena Loader
   // ───────────────────────────────────────────────────────────────────────────
 
-  getActiveMap(): { id: string; name: string } {
-    return { id: this.activeMapId, name: this.activeMapName };
+  getActiveMap(): { id: string; name: string; teleporterCount: number } {
+    return {
+      id: this.activeMapId,
+      name: this.activeMapName,
+      teleporterCount: this.teleporterCount,
+    };
   }
 
-  async loadMap(mapId: string): Promise<void> {
+  async loadMap(mapId: string, applyDefaultPack = false): Promise<void> {
     if (!this.sim) return;
     const entry = MAP_CATALOG.find((m) => m.id === mapId);
     if (!entry) {
       throw new Error(`Unknown map id: ${mapId}`);
     }
 
-    let rawJson: string;
-    if (entry.url) {
-      const res = await fetch(entry.url);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch map ${entry.url} (${res.status})`);
+    this.callbacks.onMapLoadProgress?.(
+      entry.kind === "bsp"
+        ? `Loading ${entry.name} (1:1 Official BSP + Scanned PBR)...`
+        : `Loading ${entry.name}...`,
+    );
+
+    try {
+      let rawJson: string;
+      if (entry.url) {
+        const res = await fetch(entry.url);
+        if (!res.ok) {
+          throw new Error(`Failed to fetch map ${entry.url} (${res.status})`);
+        }
+        rawJson = await res.text();
+      } else {
+        rawJson = this.calibrationArenaJson;
       }
-      rawJson = await res.text();
-    } else {
-      rawJson = this.calibrationArenaJson;
+
+      if (applyDefaultPack) {
+        this.selectTexturePack(entry.defaultPackId);
+      }
+
+      if (entry.kind === "bsp") {
+        this.callbacks.onMapLoadProgress?.(
+          `Building ${entry.name} BVH Collision & Baked GI Lightmaps...`,
+        );
+        const bsp = JSON.parse(rawJson) as LoadedBspMapDto;
+        this.sim.load_bsp_map_json(rawJson);
+        this.engine.loadBspMap(bsp);
+        this.engine.vfx.clearAll();
+        this.teleporterCount = this.sim.teleporter_count();
+        const sp = bsp.spawn_pos ?? { x: 0, y: 0, z: 28 };
+        this.resetTrackingAfterMapChange(sp.x, sp.y, sp.z, bsp.spawn_yaw ?? 0);
+      } else {
+        const arena = JSON.parse(rawJson) as ArenaDefinitionDto;
+        this.sim.load_arena_json(rawJson);
+        this.engine.loadArena(arena);
+        this.engine.vfx.clearAll();
+        this.teleporterCount = this.sim.teleporter_count();
+        this.resetTrackingAfterMapChange(
+          arena.spawn_pos.x,
+          arena.spawn_pos.y,
+          arena.spawn_pos.z,
+          arena.spawn_yaw,
+        );
+      }
+
+      this.activeMapId = entry.id;
+      this.activeMapName = entry.name;
+      this.callbacks.onMapChanged?.(entry.id, entry.name, this.teleporterCount);
+      this.publishLoadoutChange();
+    } finally {
+      this.callbacks.onMapLoadProgress?.(null);
     }
-
-    const arena = JSON.parse(rawJson) as ArenaDefinitionDto;
-    this.selectTexturePack(entry.defaultPackId);
-
-    this.sim.load_arena_json(rawJson);
-    this.engine.loadArena(arena);
-    this.engine.vfx.clearAll();
-    this.resetTrackingAfterMapChange(arena.spawn_pos.x, arena.spawn_pos.y, arena.spawn_pos.z, arena.spawn_yaw);
-
-    this.activeMapId = entry.id;
-    this.activeMapName = entry.name;
-    this.callbacks.onMapChanged?.(entry.id, entry.name);
-    this.publishLoadoutChange();
   }
 
   /**
-   * Loads an exported `crates/bsp-loader` JSON map (e.g. `ut42_bstjumps_u2.json`) or any
-   * standalone `ArenaDefinition` JSON directly into the renderer and 125Hz simulation!
+   * Loads any exported `crates/bsp-loader` JSON map (with native BVH collision & teleporters!)
+   * or standalone `ArenaDefinition` JSON directly into WebGPU and the 125Hz simulation.
    */
   loadCustomBspJson(rawJson: string): void {
     if (!this.sim) return;
-    const parsed = JSON.parse(rawJson) as Partial<LoadedBspMapDto & ArenaDefinitionDto>;
+    this.callbacks.onMapLoadProgress?.("Loading Custom BSP / Arena JSON...");
+    try {
+      const parsed = JSON.parse(rawJson) as Partial<LoadedBspMapDto & ArenaDefinitionDto>;
 
-    if (Array.isArray(parsed.render_meshes)) {
-      const bsp = parsed as LoadedBspMapDto;
-      const arenaBridge = {
-        name: bsp.map_name || "custom_bsp",
-        spawn_pos: bsp.spawn_pos ?? { x: 0, y: 0, z: 28 },
-        spawn_yaw: bsp.spawn_yaw ?? 0,
-        brushes: Array.isArray(bsp.collision_brushes) ? bsp.collision_brushes : [],
-      };
-      this.sim.load_arena_json(JSON.stringify(arenaBridge));
-      this.engine.loadBspMap(bsp);
-      this.engine.vfx.clearAll();
-      this.resetTrackingAfterMapChange(
-        arenaBridge.spawn_pos.x,
-        arenaBridge.spawn_pos.y,
-        arenaBridge.spawn_pos.z,
-        arenaBridge.spawn_yaw,
+      if (Array.isArray(parsed.render_meshes)) {
+        const bsp = parsed as LoadedBspMapDto;
+        this.sim.load_bsp_map_json(rawJson);
+        this.engine.loadBspMap(bsp);
+        this.engine.vfx.clearAll();
+        this.teleporterCount = this.sim.teleporter_count();
+        const sp = bsp.spawn_pos ?? { x: 0, y: 0, z: 28 };
+        this.resetTrackingAfterMapChange(sp.x, sp.y, sp.z, bsp.spawn_yaw ?? 0);
+        this.activeMapId = "custom_bsp";
+        this.activeMapName = bsp.map_name || "Custom BSP Map";
+        this.callbacks.onMapChanged?.(this.activeMapId, this.activeMapName, this.teleporterCount);
+        this.publishLoadoutChange();
+        return;
+      }
+
+      if (Array.isArray(parsed.brushes)) {
+        const arena = parsed as ArenaDefinitionDto;
+        this.sim.load_arena_json(rawJson);
+        this.engine.loadArena(arena);
+        this.engine.vfx.clearAll();
+        this.teleporterCount = this.sim.teleporter_count();
+        const sp = arena.spawn_pos ?? { x: 0, y: 0, z: 28 };
+        this.resetTrackingAfterMapChange(sp.x, sp.y, sp.z, arena.spawn_yaw ?? 0);
+        this.activeMapId = arena.name || "custom_arena";
+        this.activeMapName = arena.name || "Custom Arena Map";
+        this.callbacks.onMapChanged?.(this.activeMapId, this.activeMapName, this.teleporterCount);
+        this.publishLoadoutChange();
+        return;
+      }
+
+      throw new Error(
+        "Unrecognized JSON format: expected `render_meshes` (BSP) or `brushes` (Arena).",
       );
-      this.activeMapId = "custom_bsp";
-      this.activeMapName = bsp.map_name || "Custom BSP Map";
-      this.callbacks.onMapChanged?.(this.activeMapId, this.activeMapName);
-      this.publishLoadoutChange();
-      return;
+    } finally {
+      this.callbacks.onMapLoadProgress?.(null);
     }
-
-    if (Array.isArray(parsed.brushes)) {
-      const arena = parsed as ArenaDefinitionDto;
-      this.sim.load_arena_json(rawJson);
-      this.engine.loadArena(arena);
-      this.engine.vfx.clearAll();
-      const sp = arena.spawn_pos ?? { x: 0, y: 0, z: 28 };
-      this.resetTrackingAfterMapChange(sp.x, sp.y, sp.z, arena.spawn_yaw ?? 0);
-      this.activeMapId = arena.name || "custom_arena";
-      this.activeMapName = arena.name || "Custom Arena Map";
-      this.callbacks.onMapChanged?.(this.activeMapId, this.activeMapName);
-      this.publishLoadoutChange();
-      return;
-    }
-
-    throw new Error("Unrecognized JSON format: expected `render_meshes` (BSP) or `brushes` (Arena).");
   }
 
   private resetTrackingAfterMapChange(
@@ -690,9 +758,14 @@ export class GameSession {
     this.latestKillFeed = [];
     this.accumulator = 0;
 
+    // Re-sync native God Mode flag after new world allocation; reset Noclip to grounded spawn
+    this.sim.set_god_mode(this.godMode);
     if (this.noclip) {
       this.noclip = false;
+      this.sim.set_noclip(false);
       this.callbacks.onSandboxFlagsChanged?.(this.godMode, this.noclip);
+    } else {
+      this.sim.set_noclip(false);
     }
 
     this.input.setLookAngles(spawnYaw, 0);
@@ -702,21 +775,19 @@ export class GameSession {
     copyPoseFromSnapshot(snap, 0, this.prevPose);
     copyPoseFromSnapshot(snap, 0, this.currPose);
 
-    this.flyX = snap[0] ?? spawnX;
-    this.flyY = snap[1] ?? spawnY;
-    this.flyZ = snap[2] ?? spawnZ;
-    this.flySpeed = 0;
-
     this.currentZoom = 1.0;
     this.engine.cameraRig.camera.zoom = 1.0;
     this.engine.cameraRig.camera.updateProjectionMatrix();
     this.input.setZoomFactor(1.0);
 
     this.syncCombatState(snap, 1 / 60, false);
+    void spawnX;
+    void spawnY;
+    void spawnZ;
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Sandbox God Mode & Free-Fly Noclip
+  // Native Rust Sim God Mode & Free-Fly Noclip
   // ───────────────────────────────────────────────────────────────────────────
 
   isGodMode(): boolean {
@@ -725,8 +796,8 @@ export class GameSession {
 
   setGodMode(enabled: boolean): void {
     this.godMode = enabled;
+    this.sim?.set_god_mode(enabled);
     if (enabled) {
-      this.patchPhysicsConfig({ infinite_stamina: true });
       this.ensureGodModeSupplies();
     }
     this.audio.playWeaponSwitch();
@@ -745,14 +816,10 @@ export class GameSession {
   setNoclip(enabled: boolean): void {
     if (this.noclip === enabled) return;
     this.noclip = enabled;
+    this.sim?.set_noclip(enabled);
     this.accumulator = 0;
 
-    if (enabled) {
-      this.flyX = this.currPose.x;
-      this.flyY = this.currPose.y;
-      this.flyZ = this.currPose.z;
-      this.flySpeed = 0;
-    } else if (this.sim) {
+    if (this.sim) {
       const snap = this.sim.snapshot_f32();
       copyPoseFromSnapshot(snap, 0, this.prevPose);
       copyPoseFromSnapshot(snap, 0, this.currPose);
@@ -765,6 +832,14 @@ export class GameSession {
   toggleNoclip(): boolean {
     this.setNoclip(!this.noclip);
     return this.noclip;
+  }
+
+  setCameraFeedbackEnabled(enabled: boolean): void {
+    this.engine.cameraRig.setCameraFeedbackEnabled(enabled);
+  }
+
+  isCameraFeedbackEnabled(): boolean {
+    return this.engine.cameraRig.isCameraFeedbackEnabled();
   }
 
   private ensureGodModeSupplies(): void {
@@ -968,9 +1043,6 @@ export class GameSession {
       this.input.setLookAngles(snap[6] ?? 0, snap[7] ?? 0);
       copyPoseFromSnapshot(snap, 0, this.prevPose);
       copyPoseFromSnapshot(snap, 0, this.currPose);
-      this.flyX = snap[0] ?? 0;
-      this.flyY = snap[1] ?? 0;
-      this.flyZ = snap[2] ?? 28;
       this.audio.playWeaponSwitch();
     }
     return ok;
@@ -986,12 +1058,9 @@ export class GameSession {
     this.input.setLookAngles(snap[6] ?? 0, snap[7] ?? 0);
     copyPoseFromSnapshot(snap, 0, this.prevPose);
     copyPoseFromSnapshot(snap, 0, this.currPose);
-    this.flyX = snap[0] ?? 0;
-    this.flyY = snap[1] ?? 0;
-    this.flyZ = snap[2] ?? 28;
-    this.flySpeed = 0;
     if (this.noclip) {
       this.noclip = false;
+      this.sim.set_noclip(false);
       this.callbacks.onSandboxFlagsChanged?.(this.godMode, this.noclip);
     }
     this.currentZoom = 1.0;
@@ -1113,9 +1182,9 @@ export class GameSession {
   };
 
   private dispatchEvents(events: readonly SimEventDto[], snap: Float32Array): void {
-    const px = this.noclip ? this.flyX : (snap[0] ?? 0);
-    const py = this.noclip ? this.flyY : (snap[1] ?? 0);
-    const pz = (this.noclip ? this.flyZ : (snap[2] ?? 0)) + (snap[8] ?? 26);
+    const px = snap[0] ?? 0;
+    const py = snap[1] ?? 0;
+    const pz = (snap[2] ?? 0) + (snap[8] ?? 26);
 
     for (const ev of events) {
       switch (ev.type) {
@@ -1310,88 +1379,39 @@ export class GameSession {
       this.fpsFrames = 0;
     }
 
+    // Fixed 125Hz deterministic simulation stepping (handles both UrT PMove AND native Rust noclip + teleporters!)
+    this.accumulator += frameDt;
     let latestSnap: Float32Array | null = null;
+    let latestStrafe = 0;
     let stepped = false;
 
-    if (this.noclip) {
-      // Free-Fly Noclip mode: skip collision physics and glide smoothly in 3D look-vector space!
-      this.accumulator = 0;
+    while (this.accumulator >= this.fixedDt) {
+      Object.assign(this.prevPose, this.currPose);
+
       const sampled = this.input.sampleTick();
-      const yaw = this.input.yaw;
-      const pitch = this.input.pitch;
-      const cy = Math.cos(yaw);
-      const sy = Math.sin(yaw);
-      const cp = Math.cos(pitch);
-      const sp = Math.sin(pitch);
-
-      // Quake Z-up convention: +X fwd (yaw=0), +Y left, +Z up
-      const fwdX = cp * cy;
-      const fwdY = cp * sy;
-      const fwdZ = sp;
-      const rightX = sy;
-      const rightY = -cy;
-
-      let vert = 0;
-      if ((sampled.buttons & BUTTONS.JUMP) !== 0) vert += 1;
-      if ((sampled.buttons & BUTTONS.CROUCH) !== 0) vert -= 1;
-
-      let mx = fwdX * sampled.forward + rightX * sampled.right;
-      let my = fwdY * sampled.forward + rightY * sampled.right;
-      let mz = fwdZ * sampled.forward + vert;
-      const len = Math.hypot(mx, my, mz);
-      const targetSpeed = (sampled.buttons & BUTTONS.SPRINT) !== 0 ? 640 : 320;
-
-      if (len > 1e-4) {
-        const scale = len > 1 ? 1 / len : 1;
-        mx *= scale;
-        my *= scale;
-        mz *= scale;
-        this.flyX += mx * targetSpeed * frameDt;
-        this.flyY += my * targetSpeed * frameDt;
-        this.flyZ += mz * targetSpeed * frameDt;
-        this.flySpeed = Math.hypot(mx, my, mz) * targetSpeed;
-      } else {
-        this.flySpeed = 0;
-      }
-
-      this.prevPose.x = this.flyX;
-      this.prevPose.y = this.flyY;
-      this.prevPose.z = this.flyZ;
-      this.prevPose.viewHeight = 26;
-      this.prevPose.yaw = yaw;
-      this.prevPose.pitch = pitch;
-      this.prevPose.horizontalSpeed = this.flySpeed;
-      this.prevPose.mode = 1;
-      this.prevPose.justWallJumped = false;
-      this.prevPose.justLandedSpeed = 0;
-      this.prevPose.strafeInput = sampled.right;
-      Object.assign(this.currPose, this.prevPose);
-
+      latestStrafe = sampled.right;
+      this.sim.step(
+        sampled.forward,
+        sampled.right,
+        sampled.yaw,
+        sampled.pitch,
+        sampled.buttons,
+      );
       latestSnap = this.sim.snapshot_f32();
-      stepped = true;
-    } else {
-      // Fixed 125Hz deterministic simulation stepping
-      this.accumulator += frameDt;
-      let latestStrafe = 0;
+      copyPoseFromSnapshot(latestSnap, latestStrafe, this.currPose);
 
-      while (this.accumulator >= this.fixedDt) {
+      // Detect instant teleporter jumps (>128 QU in one 8ms tick) and snap camera/yaw cleanly!
+      const dx = this.currPose.x - this.prevPose.x;
+      const dy = this.currPose.y - this.prevPose.y;
+      const dz = this.currPose.z - this.prevPose.z;
+      if (dx * dx + dy * dy + dz * dz > 128 * 128) {
         Object.assign(this.prevPose, this.currPose);
-
-        const sampled = this.input.sampleTick();
-        latestStrafe = sampled.right;
-        this.sim.step(
-          sampled.forward,
-          sampled.right,
-          sampled.yaw,
-          sampled.pitch,
-          sampled.buttons,
-        );
-        latestSnap = this.sim.snapshot_f32();
-        copyPoseFromSnapshot(latestSnap, latestStrafe, this.currPose);
-
-        this.accumulator -= this.fixedDt;
-        stepped = true;
+        this.input.setLookAngles(this.currPose.yaw, this.input.pitch);
+        this.audio.playWeaponSwitch();
       }
+
+      this.accumulator -= this.fixedDt;
+      stepped = true;
     }
 
     if (this.godMode && stepped) {
@@ -1401,11 +1421,11 @@ export class GameSession {
     const snap = latestSnap ?? this.sim.snapshot_f32();
 
     // Unpack key combat & movement snapshot scalars (55 floats)
-    const horizontalSpeed = this.noclip ? this.flySpeed : (snap[9] ?? 0);
-    const mode = this.noclip ? 1 : Math.round(snap[15] ?? 0);
-    const onGround = this.noclip ? false : (snap[16] ?? 0) > 0.5;
-    const isCrouched = this.noclip ? false : (snap[17] ?? 0) > 0.5;
-    const isSprinting = this.noclip ? this.flySpeed > 400 : (snap[18] ?? 0) > 0.5;
+    const horizontalSpeed = snap[9] ?? 0;
+    const mode = Math.round(snap[15] ?? 0);
+    const onGround = (snap[16] ?? 0) > 0.5;
+    const isCrouched = (snap[17] ?? 0) > 0.5;
+    const isSprinting = (snap[18] ?? 0) > 0.5;
     const isReloading = (snap[35] ?? 0) > 0.5;
     const reloadProgress = snap[36] ?? 0;
     const isBandaging = (snap[37] ?? 0) > 0.5;
@@ -1419,13 +1439,13 @@ export class GameSession {
     const laserActive = (snap[54] ?? 0) > 0.5;
 
     // Keep look rotation ultra-responsive every display frame + subtle visual recoil kick
-    this.currPose.yaw = this.input.yaw + (this.noclip ? 0 : recoilYaw * 0.55);
+    this.currPose.yaw = this.input.yaw + recoilYaw * 0.55;
     this.currPose.pitch = Math.max(
       -1.54,
-      Math.min(1.54, this.input.pitch + (this.noclip ? 0 : recoilPitch * 0.72)),
+      Math.min(1.54, this.input.pitch + recoilPitch * 0.72),
     );
 
-    const alpha = this.noclip ? 1 : this.accumulator / this.fixedDt;
+    const alpha = this.accumulator / this.fixedDt;
     this.engine.cameraRig.update(this.prevPose, this.currPose, alpha, frameDt);
 
     // Smooth optical ADS / Sniper zoom magnification via camera.zoom
@@ -1489,7 +1509,7 @@ export class GameSession {
     this.audio.updatePowerslide(!this.noclip && mode === 2, horizontalSpeed);
     this.audio.updateWindRush(horizontalSpeed);
 
-    // Sync bots, projectiles, smoke clouds, bullet tracers & decals only on stepped ticks (zero redundant JSON parsing)
+    // Sync bots, projectiles, smoke clouds, bullet tracers & decals only on stepped ticks
     if (stepped) {
       this.syncCombatState(snap, frameDt, isScoped);
     }
@@ -1510,6 +1530,7 @@ export class GameSession {
       this.callbacks.onHudUpdate({
         activeMapId: this.activeMapId,
         activeMapName: this.activeMapName,
+        teleporterCount: this.teleporterCount,
         godMode: this.godMode,
         noclip: this.noclip,
         posX: this.currPose.x,
@@ -1537,9 +1558,9 @@ export class GameSession {
         jumpTimerSecs: snap[51] ?? 0,
         hasCheckpoint: (snap[52] ?? 0) > 0.5,
 
-        health: this.godMode ? 100 : (snap[28] ?? 100),
-        bleedStacks: this.godMode ? 0 : Math.round(snap[29] ?? 0),
-        limpTicks: this.godMode ? 0 : Math.round(snap[30] ?? 0),
+        health: snap[28] ?? 100,
+        bleedStacks: Math.round(snap[29] ?? 0),
+        limpTicks: Math.round(snap[30] ?? 0),
         isBandaging,
         bandageProgress,
 

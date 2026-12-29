@@ -1,10 +1,16 @@
 import * as THREE from "three";
+import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
 import { MeshBasicNodeMaterial, PMREMGenerator, WebGPURenderer } from "three/webgpu";
 import { color, mix, normalWorld, smoothstep } from "three/tsl";
 import {
   MaterialRegistry,
   type EnvironmentLightingPreset,
 } from "@urt-hd/material-system";
+
+export type LightingPresetWithHdri = EnvironmentLightingPreset & {
+  /** Optional Poly Haven / CC0 equirectangular `.hdr` skybox & IBL environment map URL. */
+  hdriUrl?: string;
+};
 import {
   buildArenaScene,
   buildBspArenaScene,
@@ -48,6 +54,11 @@ export class RenderEngine {
   private skyMesh: THREE.Mesh;
   private pmrem: PMREMGenerator | null = null;
   private envRenderTarget: THREE.RenderTarget | null = null;
+  private rgbeLoader: RGBELoader | null = null;
+  private hdriBackgroundTexture: THREE.DataTexture | null = null;
+  private activeHdriUrl: string | null = null;
+  private hdriLoadGen = 0;
+  private disposed = false;
   private arenaScene: BuiltArenaScene | null = null;
   private unsubscribePack: (() => void) | null = null;
   private backendLabel = "WebGPU";
@@ -193,7 +204,7 @@ export class RenderEngine {
     }
   }
 
-  applyLightingPreset(preset: EnvironmentLightingPreset): void {
+  applyLightingPreset(preset: LightingPresetWithHdri): void {
     this.sunLight.color.set(preset.sunColor);
     this.sunLight.intensity = preset.sunIntensity;
     this.sunDirection
@@ -236,54 +247,125 @@ export class RenderEngine {
     this.scene.fog = fog;
     this.renderer.toneMappingExposure = preset.exposure;
 
-    // Rebuild sky dome gradient material
+    // Rebuild procedural TSL sky dome gradient material (used directly or as instant 0ms fallback while HDRI streams)
     const oldSkyMat = this.skyMesh.material as THREE.Material;
     this.skyMesh.material = this.buildSkyMaterial(preset);
     oldSkyMat.dispose();
 
-    // Synthesize matching PMREM IBL reflections for realistic PBR metals, wet puddles & ice
-    if (this.pmrem) {
-      const envScene = new THREE.Scene();
-      const envSphere = new THREE.Mesh(
-        new THREE.SphereGeometry(20, 24, 16),
-        this.buildSkyMaterial(preset),
-      );
-      envScene.add(envSphere);
+    const nextHdriUrl = preset.hdriUrl?.trim() || null;
 
-      // Add a bright sun disk & warm bounce glow inside PMREM so polished marble, water & gold gleam
-      const sunDisk = new THREE.Mesh(
-        new THREE.SphereGeometry(2.4, 16, 12),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(preset.sunColor).multiplyScalar(4.4) }),
-      );
-      sunDisk.position
-        .set(preset.sunDirection[0], preset.sunDirection[1], preset.sunDirection[2])
-        .normalize()
-        .multiplyScalar(17);
-      envScene.add(sunDisk);
+    // Fast path: requested HDRI skybox is already active on GPU
+    if (nextHdriUrl && nextHdriUrl === this.activeHdriUrl && this.hdriBackgroundTexture) {
+      this.scene.background = this.hdriBackgroundTexture;
+      this.skyMesh.visible = false;
+      return;
+    }
 
-      const horizonHalo = new THREE.Mesh(
-        new THREE.SphereGeometry(5.5, 16, 12),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(preset.skyHorizon).multiplyScalar(1.35) }),
-      );
-      horizonHalo.position
-        .set(preset.sunDirection[0], Math.max(0.12, preset.sunDirection[1] * 0.35), preset.sunDirection[2])
-        .normalize()
-        .multiplyScalar(17.5);
-      envScene.add(horizonHalo);
-
-      const nextEnv = this.pmrem.fromScene(envScene, 0.04);
-      if (this.envRenderTarget) {
-        this.envRenderTarget.dispose();
+    // Cancel any in-flight HDRI fetch and release prior photographic HDRI texture if switching away
+    const loadGen = ++this.hdriLoadGen;
+    if (this.hdriBackgroundTexture) {
+      if (this.scene.background === this.hdriBackgroundTexture) {
+        this.scene.background = null;
       }
-      this.envRenderTarget = nextEnv;
-      this.scene.environment = nextEnv.texture;
+      this.hdriBackgroundTexture.dispose();
+      this.hdriBackgroundTexture = null;
+      this.activeHdriUrl = null;
+    }
+    this.skyMesh.visible = true;
 
-      envSphere.geometry.dispose();
-      (envSphere.material as THREE.Material).dispose();
-      sunDisk.geometry.dispose();
-      (sunDisk.material as THREE.Material).dispose();
-      horizonHalo.geometry.dispose();
-      (horizonHalo.material as THREE.Material).dispose();
+    // Instant 0ms fallback: synthesize procedural PMREM IBL immediately so first frames look rich
+    this.applyProceduralPmrem(preset);
+
+    // If preset defines a real equirectangular `.hdr` skybox (e.g. Poly Haven CC0), stream it in via RGBELoader
+    if (nextHdriUrl) {
+      void this.loadHdriEnvironment(nextHdriUrl, loadGen);
+    }
+  }
+
+  private applyProceduralPmrem(preset: EnvironmentLightingPreset): void {
+    if (!this.pmrem) return;
+    const envScene = new THREE.Scene();
+    const envSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(20, 24, 16),
+      this.buildSkyMaterial(preset),
+    );
+    envScene.add(envSphere);
+
+    // Add a bright sun disk & warm bounce glow inside PMREM so polished marble, water & gold gleam
+    const sunDisk = new THREE.Mesh(
+      new THREE.SphereGeometry(2.4, 16, 12),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(preset.sunColor).multiplyScalar(4.4) }),
+    );
+    sunDisk.position
+      .set(preset.sunDirection[0], preset.sunDirection[1], preset.sunDirection[2])
+      .normalize()
+      .multiplyScalar(17);
+    envScene.add(sunDisk);
+
+    const horizonHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(5.5, 16, 12),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(preset.skyHorizon).multiplyScalar(1.35) }),
+    );
+    horizonHalo.position
+      .set(preset.sunDirection[0], Math.max(0.12, preset.sunDirection[1] * 0.35), preset.sunDirection[2])
+      .normalize()
+      .multiplyScalar(17.5);
+    envScene.add(horizonHalo);
+
+    const nextEnv = this.pmrem.fromScene(envScene, 0.04);
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+    }
+    this.envRenderTarget = nextEnv;
+    this.scene.environment = nextEnv.texture;
+
+    envSphere.geometry.dispose();
+    (envSphere.material as THREE.Material).dispose();
+    sunDisk.geometry.dispose();
+    (sunDisk.material as THREE.Material).dispose();
+    horizonHalo.geometry.dispose();
+    (horizonHalo.material as THREE.Material).dispose();
+  }
+
+  private async loadHdriEnvironment(hdriUrl: string, loadGen: number): Promise<void> {
+    if (!this.rgbeLoader) {
+      this.rgbeLoader = new RGBELoader();
+      this.rgbeLoader.setDataType(THREE.HalfFloatType);
+    }
+
+    try {
+      const hdrTex = await this.rgbeLoader.loadAsync(hdriUrl);
+      if (this.disposed || loadGen !== this.hdriLoadGen) {
+        hdrTex.dispose();
+        return;
+      }
+
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+      hdrTex.minFilter = THREE.LinearFilter;
+      hdrTex.magFilter = THREE.LinearFilter;
+      hdrTex.needsUpdate = true;
+
+      if (this.pmrem) {
+        const nextEnv = this.pmrem.fromEquirectangular(hdrTex);
+        if (this.envRenderTarget) {
+          this.envRenderTarget.dispose();
+        }
+        this.envRenderTarget = nextEnv;
+        this.scene.environment = nextEnv.texture;
+      } else {
+        this.scene.environment = hdrTex;
+      }
+
+      this.hdriBackgroundTexture = hdrTex;
+      this.activeHdriUrl = hdriUrl;
+      this.scene.background = hdrTex;
+      this.skyMesh.visible = false;
+
+      // Sync current Tac Goggles sky dimming if NVG is already active
+      const tac = this.registry.getModifiers().tacGoggles;
+      this.scene.backgroundIntensity = THREE.MathUtils.lerp(1.0, 0.25, tac);
+    } catch {
+      // Keep procedural TSL sky dome + PMREM fallback gracefully if HDRI URL is unreachable
     }
   }
 
@@ -338,11 +420,22 @@ export class RenderEngine {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.hdriLoadGen++;
     this.unsubscribePack?.();
     this.viewmodel.dispose();
     this.characters.dispose();
     this.vfx.dispose();
     this.arenaScene?.dispose();
+    if (this.hdriBackgroundTexture) {
+      if (this.scene.background === this.hdriBackgroundTexture) {
+        this.scene.background = null;
+      }
+      this.hdriBackgroundTexture.dispose();
+      this.hdriBackgroundTexture = null;
+      this.activeHdriUrl = null;
+    }
+    this.scene.environment = null;
     this.envRenderTarget?.dispose();
     this.pmrem?.dispose();
     this.skyMesh.geometry.dispose();
@@ -354,6 +447,7 @@ export class RenderEngine {
     this.lastSyncedTacGoggles = amount;
     this.characters.setTacGoggles(amount);
     this.viewmodel.setTacGoggles(amount);
+    this.scene.backgroundIntensity = THREE.MathUtils.lerp(1.0, 0.25, amount);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(this.baseFogColor).lerp(this.nvgFogColor, amount * 0.85);
     }
