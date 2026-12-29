@@ -25,8 +25,8 @@ export interface InputCallbacks {
 
 /**
  * Low-latency competitive FPS input manager:
- *  - Requests raw unaccelerated mouse input (`unadjustedMovement: true`) when supported
- *  - Supports both Spacebar and Scroll-Wheel `+jump` (classic Quake/UrT jump bind!)
+ *  - Desktop: raw unaccelerated Pointer Lock (`unadjustedMovement: true`) + Space & Scroll-Wheel `+jump`
+ *  - Mobile / Touch: virtual thumbstick axes, touch drag-to-look, and discrete Jump/Slide/Sprint buttons
  *  - Tracks yaw/pitch directly in radians matching sim-core's Z-up coordinate conventions
  */
 export class InputController {
@@ -35,9 +35,16 @@ export class InputController {
   private keys = new Set<string>();
   private wheelJumpTicks = 0;
 
+  // Touch input state (composited cleanly with keyboard state)
+  private touchForward = 0;
+  private touchRight = 0;
+  private touchButtons = 0;
+  private touchJumpPulseTicks = 0;
+
   yaw = 0;
   pitch = 0;
   sensitivity = 0.0022;
+  touchSensitivity = 0.0052;
   locked = false;
 
   constructor(canvas: HTMLCanvasElement, callbacks: InputCallbacks = {}) {
@@ -63,7 +70,7 @@ export class InputController {
           try {
             this.canvas.requestPointerLock();
           } catch {
-            // Ignored when browser blocks lock without user gesture
+            // Ignored on touch browsers without pointer lock
           }
         });
       }
@@ -87,6 +94,34 @@ export class InputController {
     this.pitch = Math.max(-1.54, Math.min(1.54, pitch));
   }
 
+  /** Applies relative look delta from a mobile touch-look surface. */
+  applyTouchLookDelta(dx: number, dy: number): void {
+    const cdx = Math.max(-180, Math.min(180, dx));
+    const cdy = Math.max(-180, Math.min(180, dy));
+    this.yaw -= cdx * this.touchSensitivity;
+    this.pitch = Math.max(-1.54, Math.min(1.54, this.pitch - cdy * this.touchSensitivity));
+  }
+
+  /** Sets virtual joystick movement vector (`forward`, `right` in `[-1, 1]`). */
+  setTouchMove(forward: number, right: number): void {
+    this.touchForward = Math.max(-1, Math.min(1, forward));
+    this.touchRight = Math.max(-1, Math.min(1, right));
+  }
+
+  /** Sets or clears a held button bit from mobile touch controls. */
+  setTouchButton(flag: number, pressed: boolean): void {
+    if (pressed) {
+      this.touchButtons |= flag;
+    } else {
+      this.touchButtons &= ~flag;
+    }
+  }
+
+  /** Fires a crisp fresh jump pulse (ideal for tapping Jump / 3× Wall-Jump on mobile). */
+  triggerTouchJumpPulse(): void {
+    this.touchJumpPulseTicks = 2;
+  }
+
   /** Samples current movement intent for one fixed 125Hz simulation tick. */
   sampleTick(): SampledInput {
     let forward = 0;
@@ -96,10 +131,18 @@ export class InputController {
     if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) right += 1;
     if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) right -= 1;
 
-    let buttons: number = BUTTONS.NONE;
-    if (this.keys.has("Space") || this.wheelJumpTicks > 0) {
+    forward = Math.max(-1, Math.min(1, forward + this.touchForward));
+    right = Math.max(-1, Math.min(1, right + this.touchRight));
+
+    let buttons: number = this.touchButtons;
+    if (
+      this.keys.has("Space") ||
+      this.wheelJumpTicks > 0 ||
+      this.touchJumpPulseTicks > 0
+    ) {
       buttons |= BUTTONS.JUMP;
       if (this.wheelJumpTicks > 0) this.wheelJumpTicks -= 1;
+      if (this.touchJumpPulseTicks > 0) this.touchJumpPulseTicks -= 1;
     }
     if (
       this.keys.has("ControlLeft") ||
@@ -150,7 +193,10 @@ export class InputController {
     if (e.code === "Digit2") this.callbacks.onQuickPackIndex?.(1);
     if (e.code === "Digit3") this.callbacks.onQuickPackIndex?.(2);
 
-    if (this.locked && ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+    if (
+      this.locked &&
+      ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)
+    ) {
       e.preventDefault();
     }
     this.keys.add(e.code);
@@ -162,24 +208,25 @@ export class InputController {
 
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.locked) return;
-    // Clamp anomalous OS pointer-lock spikes (> 250px in one event)
     const dx = Math.max(-250, Math.min(250, e.movementX));
     const dy = Math.max(-250, Math.min(250, e.movementY));
 
-    // Moving mouse RIGHT decreases yaw (clockwise from +Z); moving UP increases pitch
     this.yaw -= dx * this.sensitivity;
     this.pitch = Math.max(-1.54, Math.min(1.54, this.pitch - dy * this.sensitivity));
   };
 
   private onWheel = (): void => {
     if (!this.locked) return;
-    // Authentic Quake / UrT scroll-wheel jump impulse (2 ticks = 16ms)
     this.wheelJumpTicks = 2;
   };
 
   private onBlur = (): void => {
     this.keys.clear();
     this.wheelJumpTicks = 0;
+    this.touchForward = 0;
+    this.touchRight = 0;
+    this.touchButtons = 0;
+    this.touchJumpPulseTicks = 0;
   };
 
   private onPointerLockChange = (): void => {

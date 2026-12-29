@@ -6,6 +6,7 @@ import type {
 } from "@urt-hd/material-system";
 import { ControlDrawer } from "./components/ControlDrawer.js";
 import { TacticalHud } from "./components/TacticalHud.js";
+import { TouchControls } from "./components/TouchControls.js";
 import { GameSession, type HudTelemetry, type PhysicsConfigDto } from "./gameLoop.js";
 
 const INITIAL_HUD: HudTelemetry = {
@@ -35,10 +36,16 @@ export const App: Component = () => {
   let canvasRef!: HTMLCanvasElement;
   let session: GameSession | null = null;
 
+  const isTouchDevice =
+    typeof window !== "undefined" &&
+    (navigator.maxTouchPoints > 0 || window.matchMedia("(pointer: coarse)").matches);
+
   const [ready, setReady] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [locked, setLocked] = createSignal(false);
+  const [touchActive, setTouchActive] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
+  const [sessionRef, setSessionRef] = createSignal<GameSession | null>(null);
 
   const [hud, setHud] = createSignal<HudTelemetry>(INITIAL_HUD);
   const [packs, setPacks] = createSignal<TexturePackManifest[]>([]);
@@ -80,6 +87,7 @@ export const App: Component = () => {
     session
       .start()
       .then((boot) => {
+        setSessionRef(session);
         setPacks(boot.packs);
         setActivePack(boot.activePack);
         setModifiers(boot.modifiers);
@@ -95,11 +103,25 @@ export const App: Component = () => {
   onCleanup(() => {
     session?.dispose();
     session = null;
+    setSessionRef(null);
   });
 
   const enterSandbox = () => {
     setDrawerOpen(false);
-    session?.requestPointerLock();
+    if (isTouchDevice) {
+      setTouchActive(true);
+    } else {
+      session?.requestPointerLock();
+    }
+  };
+
+  const cyclePack = () => {
+    const list = packs();
+    const cur = activePack();
+    if (!list.length || !cur) return;
+    const idx = list.findIndex((p) => p.id === cur.id);
+    const next = list[(idx + 1) % list.length];
+    if (next) session?.selectTexturePack(next.id);
   };
 
   return (
@@ -170,7 +192,11 @@ export const App: Component = () => {
         )}
       </Show>
 
-      <Show when={ready() && !locked() && !drawerOpen() && !error()}>
+      <Show when={ready() && touchActive() && !drawerOpen() && sessionRef()}>
+        {(s) => <TouchControls input={s().input} onCyclePack={cyclePack} />}
+      </Show>
+
+      <Show when={ready() && !locked() && !touchActive() && !drawerOpen() && !error()}>
         <div class="play-overlay">
           <div class="play-card">
             <h1>UrT HD — Movement & PBR Sandbox</h1>
@@ -183,41 +209,35 @@ export const App: Component = () => {
             <div class="controls-grid">
               <div class="control-item">
                 <span>Move / Strafe</span>
-                <span class="kbd">W A S D</span>
+                <span class="kbd">{isTouchDevice ? "LEFT STICK" : "W A S D"}</span>
+              </div>
+              <div class="control-item">
+                <span>Look / Aim</span>
+                <span class="kbd">{isTouchDevice ? "DRAG SCREEN" : "MOUSE"}</span>
               </div>
               <div class="control-item">
                 <span>Jump & 3× Wall-Jump</span>
-                <span class="kbd">SPACE / WHEEL</span>
-              </div>
-              <div class="control-item">
-                <span>Sprint</span>
-                <span class="kbd">SHIFT</span>
+                <span class="kbd">{isTouchDevice ? "JUMP BTN" : "SPACE / WHEEL"}</span>
               </div>
               <div class="control-item">
                 <span>Crouch / Powerslide</span>
-                <span class="kbd">CTRL / C</span>
+                <span class="kbd">{isTouchDevice ? "SLIDE BTN" : "CTRL / C"}</span>
               </div>
               <div class="control-item">
-                <span>Quiet Walk</span>
-                <span class="kbd">ALT</span>
+                <span>Sprint</span>
+                <span class="kbd">{isTouchDevice ? "PUSH STICK" : "SHIFT"}</span>
               </div>
               <div class="control-item">
                 <span>Hot-Swap PBR Pack</span>
-                <span class="kbd">1 · 2 · 3</span>
-              </div>
-              <div class="control-item">
-                <span>Live Tuner & Packs</span>
-                <span class="kbd">TAB / F1</span>
-              </div>
-              <div class="control-item">
-                <span>Respawn</span>
-                <span class="kbd">R</span>
+                <span class="kbd">{isTouchDevice ? "PACK BTN" : "1 · 2 · 3"}</span>
               </div>
             </div>
 
             <div class="play-cta-row">
               <button class="btn-primary" onClick={enterSandbox}>
-                Click to Play ({hud().backendLabel} · 125Hz)
+                {isTouchDevice
+                  ? `Tap to Play · Touch (${hud().backendLabel})`
+                  : `Click to Play (${hud().backendLabel} · 125Hz)`}
               </button>
               <button class="hud-btn" onClick={toggleDrawer}>
                 Open Tuner

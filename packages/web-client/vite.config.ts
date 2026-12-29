@@ -10,6 +10,10 @@ export default defineConfig({
       "Cross-Origin-Embedder-Policy": "require-corp",
     },
   },
+  preview: {
+    port: 5173,
+    allowedHosts: [".trycloudflare.com"],
+  },
   build: {
     target: "esnext",
   },
