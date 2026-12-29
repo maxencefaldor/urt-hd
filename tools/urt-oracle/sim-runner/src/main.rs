@@ -72,6 +72,8 @@ struct RecordedState {
     pos: [f32; 3],
     vel: [f32; 3],
     stamina: f32,
+    #[serde(default)]
+    health: Option<f32>,
     viewheight: f32,
     on_ground: bool,
 }
@@ -187,9 +189,15 @@ fn main() {
             f0.input.yaw_deg.to_radians(),
             &cfg,
         );
+        st.command_time_ms = f0.command_time_ms;
         st.vel = Vec3::new(f0.state.vel[0], f0.state.vel[1], f0.state.vel[2]);
         st.stamina = f0.state.stamina;
+        if let Some(hp) = f0.state.health {
+            st.health = hp;
+        }
         st.on_ground = f0.state.on_ground;
+        st.has_ground_plane = f0.state.on_ground;
+        st.has_ground_entity = f0.state.on_ground;
         st.mode = if st.on_ground {
             MovementMode::Grounded
         } else {
@@ -203,7 +211,7 @@ fn main() {
             vel: [st.vel.x, st.vel.y, st.vel.z],
             stamina: st.stamina,
             viewheight: st.view_height,
-            on_ground: st.on_ground,
+            on_ground: st.has_ground_entity,
             mode: format!("{:?}", st.mode),
             wall_jumps_used: st.wall_jumps_used,
         });
@@ -218,7 +226,7 @@ fn main() {
                 vel: [st.vel.x, st.vel.y, st.vel.z],
                 stamina: st.stamina,
                 viewheight: st.view_height,
-                on_ground: st.on_ground,
+                on_ground: st.has_ground_entity,
                 mode: format!("{:?}", st.mode),
                 wall_jumps_used: st.wall_jumps_used,
             });

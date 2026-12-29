@@ -728,8 +728,9 @@ mod tests {
             victim_pos_now.x
         );
 
-        // Firing at tick-42 coordinates using current tick 65 (no rewind) MUST miss!
-        let fire_origin = Vec3::new(victim_pos_at_tick_42.x, -240.0, victim_pos_at_tick_42.z + 26.0);
+        // Firing at tick-42 head coordinates (authentic UrT 4.3.4 standing hull maxs.z = 45.0, head center +39.0)
+        // using current tick 65 (no rewind) MUST miss!
+        let fire_origin = Vec3::new(victim_pos_at_tick_42.x, -240.0, victim_pos_at_tick_42.z + 39.0);
         let unrewound_events = server.handle_client_message(
             1,
             ClientMessage::Fire {

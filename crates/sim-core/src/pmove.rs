@@ -31,6 +31,7 @@ pub fn pmove_step_with_events(
 ) {
     let dt = TICK_DT;
     state.tick = state.tick.wrapping_add(1);
+    state.command_time_ms = state.command_time_ms.wrapping_add(8);
     state.yaw = input.yaw;
     state.pitch = input.pitch.clamp(-1.55, 1.55);
     state.just_jumped = false;
@@ -49,22 +50,45 @@ pub fn pmove_step_with_events(
     if state.landing_slow_ticks > 0 {
         state.landing_slow_ticks -= 1;
     }
+    if state.crouch_cooldown_ticks > 0 {
+        state.crouch_cooldown_ticks -= 1;
+    }
+    if state.pm_time_ms > 0 {
+        state.pm_time_ms = (state.pm_time_ms - 8).max(0);
+    }
 
-    // Track fresh jump edge & optional micro-queue for crisp 125Hz timing
+    // Exact Q3 `PMF_JUMP_HELD`: cleared whenever Jump is released; set ONLY when a jump
+    // or wall-jump actually fires (NOT blindly on mid-air press!).
     let jump_pressed = input.has_button(buttons::JUMP);
+    if !jump_pressed {
+        state.jump_held = false;
+    }
     let fresh_jump = jump_pressed && !state.jump_held;
-    state.jump_held = jump_pressed;
     if fresh_jump {
         state.jump_queue_remaining = cfg.jump_queue_ticks.max(1);
     } else if state.jump_queue_remaining > 0 {
         state.jump_queue_remaining -= 1;
     }
 
-    // 1. Handle active Ledge-Grab / Mantle climb state
+    // 1. Handle active Ledge-Grab / Mantle climb state (authentic UrT 4.3.4)
     if state.mode == MovementMode::LedgeGrab {
-        step_ledge_grab(state, world, cfg, dt);
-        update_telemetry(state, input, cfg, dt);
-        return;
+        // Release cleanly at ledge top (feet within 10 QU of top -> pos.z >= ledge_top + 14.0)
+        // or if player releases forward input.
+        if state.pos.z >= state.ledge_target_z + 14.0 {
+            state.mode = MovementMode::Airborne;
+            // Delay = 2 so release tick stays standing (vh=38) and next tick forces crouch (vh=20, 200ms lock)
+            state.force_crouch_delay = 2;
+        } else if input.forward <= 0.01 {
+            state.mode = MovementMode::Airborne;
+        } else {
+            step_ledge_grab(state, world, cfg, dt);
+            if cfg.snap_velocity_q3 {
+                state.vel = state.vel.snap_q3();
+            }
+            update_view_height(state, cfg, dt);
+            update_telemetry(state, input, cfg, dt);
+            return;
+        }
     }
 
     // 1b. Handle active Ladder climbing & ladder detection (`surface_flags::LADDER`)
@@ -92,6 +116,7 @@ pub fn pmove_step_with_events(
 
     // 2. Ground trace & landing detection
     let was_on_ground = state.on_ground;
+    let was_ground_entity = state.has_ground_entity;
     let pre_land_vz = state.vel.z;
     ground_trace(state, world, cfg);
 
@@ -99,9 +124,20 @@ pub fn pmove_step_with_events(
     if state.on_ground {
         state.wall_jumps_used = 0;
         state.last_wall_normal = Vec3::ZERO;
+        state.wall_contact = false;
+        state.wall_contact_normal = Vec3::ZERO;
         if !was_on_ground {
-            handle_landing(state, (-pre_land_vz).max(0.0), cfg, events);
+            handle_landing(state, (-pre_land_vz).max(0.0), !was_ground_entity, cfg, events);
             landed_this_tick = true;
+        }
+    }
+
+    // Apply post-mantle forced crouch (1 tick after releasing ledge climb, 0 stamina cost, 200ms lock)
+    if state.force_crouch_delay > 0 {
+        state.force_crouch_delay -= 1;
+        if state.force_crouch_delay == 0 {
+            state.is_crouched = true;
+            state.crouch_cooldown_ticks = 25;
         }
     }
 
@@ -124,6 +160,11 @@ pub fn pmove_step_with_events(
         if fresh_jump && try_wall_jump(state, input, world, cfg, events) {
             jumped_this_tick = true;
         } else if cfg.ledge_grab_enabled && try_start_ledge_grab(state, input, world, cfg, events) {
+            step_ledge_grab(state, world, cfg, dt);
+            if cfg.snap_velocity_q3 {
+                state.vel = state.vel.snap_q3();
+            }
+            update_view_height(state, cfg, dt);
             update_telemetry(state, input, cfg, dt);
             return;
         }
@@ -142,18 +183,24 @@ pub fn pmove_step_with_events(
 
     // 7. Re-validate ground contact after displacement & detect air-to-ground touchdown on this tick
     if !jumped_this_tick {
+        let had_ground_entity_before = state.has_ground_entity;
         ground_trace(state, world, cfg);
         if state.on_ground {
             state.wall_jumps_used = 0;
             state.last_wall_normal = Vec3::ZERO;
+            state.wall_contact = false;
+            state.wall_contact_normal = Vec3::ZERO;
             if !on_ground_before_move {
                 let impact_speed = (-(vz_before_move - cfg.gravity * dt * 0.5)).max(0.0);
-                handle_landing(state, impact_speed, cfg, events);
+                handle_landing(state, impact_speed, !had_ground_entity_before, cfg, events);
                 // Allow landing straight into a powerslide when holding crouch at high speed
                 update_duck_and_powerslide(state, input, world, cfg, true, events);
             }
         }
     }
+
+    // Capture unsnapped 2D speed before Q3 `SnapVector` for exact UrT 4.3.4 sprint stamina drain
+    let pre_snap_speed_2d = state.vel.length_2d();
 
     // Exact Quake III / UrT 4.3.4 integer velocity quantization (`SnapVector` at end of pmove)
     if cfg.snap_velocity_q3 {
@@ -162,7 +209,7 @@ pub fn pmove_step_with_events(
 
     // Update stamina drain/regen on grounded ticks using post-move velocity
     if on_ground_before_move && !jumped_this_tick {
-        update_stamina_post_move(state, input, cfg, dt);
+        update_stamina_post_move(state, input, cfg, dt, pre_snap_speed_2d);
     } else if cfg.infinite_stamina {
         state.stamina = state.effective_max_stamina(cfg);
         state.is_exhausted = false;
@@ -208,6 +255,7 @@ pub fn pmove_step_with_events(
 fn handle_landing(
     state: &mut PlayerState,
     impact_speed: f32,
+    from_freefall: bool,
     cfg: &PhysicsConfig,
     events: &mut Vec<SimEvent>,
 ) {
@@ -222,22 +270,38 @@ fn handle_landing(
         });
     }
 
-    // Authentic UrT fall damage & leg-impact fatigue
-    if impact_speed > cfg.fall_damage_min_speed
-        && (state.ground_surface_flags & surface_flags::NO_DAMAGE) == 0
-        && !cfg.infinite_stamina
-    {
-        let dmg = ((impact_speed - cfg.fall_damage_min_speed) * cfg.fall_damage_scale)
-            .clamp(1.0, 100.0);
-        state.health = (state.health - dmg).max(0.0);
-        state.vel.x *= 0.75;
-        state.vel.y *= 0.75;
-        state.landing_slow_ticks = state.landing_slow_ticks.max(35);
+    // Authentic Q3/UrT 4.3.4 `PM_CrashLand`: only executes when `groundEntityNum` was `ENTITYNUM_NONE`
+    // (jumped or dropped > 64 QU). Sets `pm_time_ms = 250` (`PMF_TIME_LAND`) when `pm_delta > 7`,
+    // and deals fall damage + `-3 * dmg` stamina + leg wound when `delta > 30`.
+    let delta = impact_speed * impact_speed * 0.0001;
+    if from_freefall {
+        let pm_delta = if state.is_crouched { delta * 2.0 } else { delta };
+        if pm_delta > 7.0 {
+            state.pm_time_ms = 250;
+        }
 
-        if impact_speed > cfg.fall_damage_severe_speed {
-            state.landing_slow_ticks = state.landing_slow_ticks.max(75);
+        if delta > 30.0
+            && (state.ground_surface_flags & surface_flags::NO_DAMAGE) == 0
+            && !cfg.infinite_stamina
+        {
+            let dmg = if delta > 45.0 {
+                (delta * 1.70).floor()
+            } else {
+                (delta * 0.75).round()
+            }
+            .clamp(1.0, 100.0);
+            state.health = (state.health - dmg).max(0.0);
+            let max_stam = state.effective_max_stamina(cfg);
+            state.stamina = (state.stamina - 3.0 * dmg).clamp(0.0, max_stam);
+            if state.stamina <= cfg.stamina_exhausted_threshold {
+                state.is_exhausted = true;
+            }
+            state.leg_wound = true;
             state.limp_ticks = state.limp_ticks.max(375);
-            state.bleed_stacks = (state.bleed_stacks + 1).min(5);
+
+            if delta > 45.0 {
+                state.bleed_stacks = (state.bleed_stacks + 1).min(5);
+            }
         }
     }
 
@@ -269,20 +333,49 @@ fn ground_trace(state: &mut PlayerState, world: &CollisionWorld, cfg: &PhysicsCo
     let probe_end = Vec3::new(state.pos.x, state.pos.y, state.pos.z - GROUND_PROBE_DIST);
     let tr = world.box_trace(state.pos, probe_end, cfg.hull_mins, maxs);
 
-    // Moving rapidly upward -> leaving ground (e.g., jumping off a ramp)
-    if state.vel.z > 180.0 && tr.plane_normal.z < 1.0 {
+    if tr.fraction == 1.0 {
+        // Exact UrT 4.3.4 `PM_GroundTraceMissed`: probe 64 QU down; only clear `has_ground_entity`
+        // (`groundEntityNum = ENTITYNUM_NONE`) when drop > 64 QU so stepping off small ledges/ramps
+        // skips `PM_CrashLand`.
+        if state.has_ground_entity {
+            let fall_end = Vec3::new(state.pos.x, state.pos.y, state.pos.z - 64.0);
+            let fall_tr = world.box_trace(state.pos, fall_end, cfg.hull_mins, maxs);
+            if fall_tr.fraction == 1.0 {
+                state.has_ground_entity = false;
+            }
+        }
+        state.has_ground_plane = false;
         state.on_ground = false;
         state.ground_normal = Vec3::ZERO;
         state.ground_surface_flags = surface_flags::NONE;
         return;
     }
 
-    if tr.fraction < 1.0 && !tr.all_solid && tr.plane_normal.z >= cfg.min_walk_normal {
-        state.on_ground = true;
+    // Exact Q3 `PM_GroundTrace`: moving upward away from the touched plane leaves ground
+    if state.vel.z > 0.0 && state.vel.dot(tr.plane_normal) > 10.0 {
+        state.has_ground_entity = false;
+        state.has_ground_plane = false;
+        state.on_ground = false;
+        state.ground_normal = Vec3::ZERO;
+        state.ground_surface_flags = surface_flags::NONE;
+        return;
+    }
+
+    if !tr.all_solid {
+        state.has_ground_plane = true;
         state.ground_normal = tr.plane_normal;
         state.ground_surface_flags = tr.surface_flags;
-        state.ground_material_id = tr.material_id;
+        if tr.plane_normal.z >= cfg.min_walk_normal {
+            state.on_ground = true;
+            state.has_ground_entity = true;
+            state.ground_material_id = tr.material_id;
+        } else {
+            // Steep non-walkable surface: `pml.groundPlane = true`, `pml.walking = false`
+            state.on_ground = false;
+            state.has_ground_entity = false;
+        }
     } else {
+        state.has_ground_plane = false;
         state.on_ground = false;
         state.ground_normal = Vec3::ZERO;
         state.ground_surface_flags = surface_flags::NONE;
@@ -301,25 +394,33 @@ fn update_duck_and_powerslide(
     let horiz_speed = state.vel.length_2d();
 
     if crouch_held {
-        let was_crouched = state.is_crouched;
-        state.is_crouched = true;
-
-        // Real UrT 4.3.4 deducts 30.0 stamina on standing -> crouched transition
-        if !was_crouched && !cfg.infinite_stamina && cfg.stamina_crouch_init_cost > 0.0 {
-            state.stamina = (state.stamina - cfg.stamina_crouch_init_cost).max(0.0);
-            if state.stamina <= cfg.stamina_exhausted_threshold {
-                state.is_exhausted = true;
+        if !state.is_crouched {
+            if !state.has_ground_entity {
+                // Authentic UrT 4.3.4 `PM_CheckDuck`: checks `groundEntityNum == ENTITYNUM_NONE`.
+                // True freefall/mid-air crouch is instant, FREE (0 stamina), and ignores ground cooldown.
+                // Walking off a <= 64 QU ledge keeps `has_ground_entity = true` and still respects cooldown/cost!
+                state.is_crouched = true;
+            } else if state.crouch_cooldown_ticks == 0 {
+                // Grounded (or sticky ground_entity) standing -> crouched: deduct 30.0 stamina & engage 200ms lock
+                state.is_crouched = true;
+                state.crouch_cooldown_ticks = 25;
+                if !cfg.infinite_stamina && cfg.stamina_crouch_init_cost > 0.0 {
+                    state.stamina = (state.stamina - cfg.stamina_crouch_init_cost).max(0.0);
+                    if state.stamina <= cfg.stamina_exhausted_threshold {
+                        state.is_exhausted = true;
+                    }
+                }
             }
         }
 
-        // Trigger UrT Powerslide when:
-        // (a) Pressing crouch while grounded at >= powerslide_min_speed, OR
-        // (b) Landing on the floor while already holding crouch at >= powerslide_min_speed!
-        // Note: Authentic UrT lets you initiate/sustain powerslides even at 0 stamina!
-        if state.on_ground
+        // Authentic UrT 4.3.4 Powerslide: ONLY initiates on landing while crouched at >= 300 QU/s
+        // (flat grounded crouch while sprinting decelerates normally and NEVER powerslides).
+        // Works even at 0 stamina!
+        if just_landed
+            && state.on_ground
+            && state.is_crouched
             && state.mode != MovementMode::Powersliding
             && horiz_speed >= cfg.powerslide_min_speed
-            && (!was_crouched || just_landed)
         {
             state.mode = MovementMode::Powersliding;
             if (cfg.powerslide_entry_boost - 1.0).abs() > 1e-5 {
@@ -329,50 +430,55 @@ fn update_duck_and_powerslide(
             events.push(SimEvent::PowerslideStart);
         }
     } else {
-        // Attempt to stand up — verify ceiling clearance with full standing hull
-        if state.is_crouched {
+        // Authentic UrT 4.3.4 `PM_CheckDuck`: uncrouching checks `groundEntityNum != ENTITYNUM_NONE`
+        // (`state.has_ground_entity`) after touchdown tick, 200ms cooldown clear, and headroom clearance.
+        if state.is_crouched
+            && state.has_ground_entity
+            && !just_landed
+            && state.crouch_cooldown_ticks == 0
+        {
             let tr = world.box_trace(state.pos, state.pos, cfg.hull_mins, cfg.stand_hull_maxs);
             if !tr.start_solid && !tr.all_solid {
                 state.is_crouched = false;
+                state.crouch_cooldown_ticks = 25;
                 if state.mode == MovementMode::Powersliding {
-                    state.mode = if state.on_ground {
-                        MovementMode::Grounded
-                    } else {
-                        MovementMode::Airborne
-                    };
+                    state.mode = MovementMode::Grounded;
                 }
             }
         }
     }
 
-    // Exit powerslide if we slowed down below stop threshold or left the ground
+    // Exit powerslide if we slowed down below stop threshold, uncrouched, or left the ground
     if state.mode == MovementMode::Powersliding {
         if !state.on_ground {
             state.mode = MovementMode::Airborne;
-        } else if horiz_speed < cfg.powerslide_stop_speed || !crouch_held {
+        } else if horiz_speed < cfg.powerslide_stop_speed || !state.is_crouched {
             state.mode = MovementMode::Grounded;
         }
     }
 }
 
 fn update_sprint_intent(state: &mut PlayerState, input: &PlayerInput, cfg: &PhysicsConfig) {
-    // Authentic UrT 4.3.4 sprint only activates when moving purely forward (no lateral strafe)
+    // Authentic UrT 4.3.4 sprint activates on pure forward input; on ground crouch blocks sprint,
+    // while in mid-air sprint (340 QU/s air wishspeed) remains active even while crouched!
     let pure_forward = input.forward > 0.01 && input.right.abs() < 0.01;
     let can_sprint = cfg.infinite_stamina || !state.is_exhausted;
+    let stance_ok = !state.is_crouched || !state.on_ground;
     state.is_sprinting = input.has_button(buttons::SPRINT)
         && !input.has_button(buttons::WALK)
-        && !state.is_crouched
+        && stance_ok
         && pure_forward
         && can_sprint;
 }
 
-/// Exact Urban Terror 4.3.4 stamina drain & speed-dependent regeneration model.
+/// Exact Urban Terror 4.3.4 stamina drain & signed speed-dependent regeneration model.
 /// Matches `qagame.qvm` raw integer (0..30000 = 0.00..300.00) stamina ticks.
 fn update_stamina_post_move(
     state: &mut PlayerState,
     input: &PlayerInput,
     cfg: &PhysicsConfig,
     dt: f32,
+    pre_snap_speed_2d: f32,
 ) {
     let max_stam = state.effective_max_stamina(cfg);
     if cfg.infinite_stamina {
@@ -388,51 +494,64 @@ fn update_stamina_post_move(
         return;
     }
 
-    if state.is_sprinting {
-        let drain = if spd > cfg.run_speed {
-            // Above base run speed (220 QU/s): exact -(v - 220) * 0.5 raw units / 8ms
-            ((spd - cfg.run_speed) * 0.5).round() / 100.0
-        } else if spd > cfg.stop_speed {
-            // Ramp-up sprint window (100 < v <= 220 QU/s): exact -0.34 / 8ms
-            0.34
+    let pure_forward = input.forward > 0.01 && input.right.abs() < 0.01;
+    let sprint_held =
+        input.has_button(buttons::SPRINT) && !input.has_button(buttons::WALK) && pure_forward;
+    // Authentic UrT 4.3.4: holding sprint + pure forward above ~106 QU/s drains stamina
+    // (including crouched powerslide or exhausted), while diagonal/backpedal/walk or <= 106 QU/s
+    // uses the signed speed-dependent regen branch!
+    if sprint_held && spd > 106.0 {
+        let drain_raw = if state.is_sprinting && pre_snap_speed_2d >= cfg.run_speed + 1.0 {
+            // Exact UrT 4.3.4 unsnapped drain above base run speed (220 QU/s):
+            // floor((v_unsnapped - 220) * 62 * dt) + 1 raw units / 8ms
+            ((pre_snap_speed_2d - cfg.run_speed) * 62.0 * dt).floor() + 1.0
         } else {
-            0.0
+            // Sprint ramp-up (106..221), crouched sprint-held powerslide, or exhausted sprint-held: -34 raw/8ms
+            34.0
         };
-        if drain > 0.0 {
-            let next_raw = ((state.stamina * 100.0).round() - (drain * 100.0).round()).max(0.0);
-            state.stamina = next_raw / 100.0;
-        }
+        let next_raw = ((state.stamina * 100.0).round() - drain_raw).max(0.0);
+        state.stamina = next_raw / 100.0;
         if state.stamina <= cfg.stamina_exhausted_threshold {
             state.is_exhausted = true;
             state.stamina = 0.0;
         }
-    } else if state.is_exhausted && input.has_button(buttons::SPRINT) && input.forward > 0.01 {
-        // Holding sprint while exhausted stays pinned at 0 stamina until sprint/forward is released
-        state.stamina = 0.0;
     } else {
-        // Grounded speed-dependent regeneration: +48 raw/tick idle (60/s) tapering linearly to 0 at 1.2 * run_speed (264 QU/s)
+        // Signed speed-dependent stamina delta: +48 raw/tick idle (60/s), crossing 0 at 1.2 * run_speed (264 QU/s),
+        // and draining negatively when > 264 QU/s (e.g. powersliding without holding sprint).
         let cap_speed = cfg.run_speed * 1.2;
         let idle_raw = cfg.stamina_regen_idle * dt * 100.0; // 48.0 at 60/s, 8ms
-        let regen_raw = (idle_raw * (1.0 - spd / cap_speed)).floor().max(0.0);
-        if regen_raw > 0.0 {
-            let next_raw = ((state.stamina * 100.0).round() + regen_raw).min(max_stam * 100.0);
-            state.stamina = next_raw / 100.0;
-        }
+        let delta_raw = (idle_raw * (1.0 - spd / cap_speed)).floor();
+        let next_raw = ((state.stamina * 100.0).round() + delta_raw).clamp(0.0, max_stam * 100.0);
+        state.stamina = next_raw / 100.0;
         if state.stamina > cfg.stamina_exhausted_threshold {
             state.is_exhausted = false;
+        } else {
+            state.is_exhausted = true;
         }
     }
 }
 
 fn perform_ground_jump(state: &mut PlayerState, cfg: &PhysicsConfig, events: &mut Vec<SimEvent>) {
-    let exhausted = !cfg.infinite_stamina && state.is_exhausted;
+    // Authentic UrT 4.3.4: deduct jump stamina (36.0) FIRST; if pre-jump stamina < 36.0
+    // (post-deduction == 0) or already exhausted, apply exhausted jump penalty (0.5x horiz, 0.75x up).
+    let exhausted = if cfg.infinite_stamina {
+        false
+    } else {
+        let pre_stam = state.stamina;
+        state.stamina = (pre_stam - cfg.stamina_jump_cost).max(0.0);
+        let is_ex = pre_stam < cfg.stamina_jump_cost || state.is_exhausted;
+        if state.stamina <= cfg.stamina_exhausted_threshold {
+            state.is_exhausted = true;
+        }
+        is_ex
+    };
+
     let jump_scale = if exhausted {
         cfg.exhausted_jump_scale
     } else {
         1.0
     };
 
-    // Authentic Q3/UrT ramp-jumping: preserve a tuned fraction of upward ramp velocity
     let ramp_bonus = if state.ground_normal.z > 0.0
         && state.ground_normal.z < 0.99
         && state.vel.z > 0.0
@@ -442,7 +561,7 @@ fn perform_ground_jump(state: &mut PlayerState, cfg: &PhysicsConfig, events: &mu
         0.0
     };
 
-    // Record exact horizontal circle-jump takeoff speed before leaving ground
+    // Record exact horizontal takeoff speed before leaving ground
     state.takeoff_speed = state.vel.length_2d();
     if exhausted {
         state.vel.x *= 0.5;
@@ -450,21 +569,19 @@ fn perform_ground_jump(state: &mut PlayerState, cfg: &PhysicsConfig, events: &mu
     }
     state.vel.z = cfg.jump_velocity * jump_scale + ramp_bonus;
     state.on_ground = false;
+    state.has_ground_plane = false;
+    state.has_ground_entity = false;
     state.ground_normal = Vec3::ZERO;
+    state.wall_contact = false;
+    state.wall_contact_normal = Vec3::ZERO;
     state.mode = MovementMode::Airborne;
+    state.jump_held = true;
     state.jump_queue_remaining = 0;
     state.just_jumped = true;
 
     // Begin jump distance measurement
     state.takeoff_pos = state.pos;
     state.tracking_jump = true;
-
-    if !cfg.infinite_stamina {
-        state.stamina = (state.stamina - cfg.stamina_jump_cost).max(0.0);
-        if state.stamina <= cfg.stamina_exhausted_threshold {
-            state.is_exhausted = true;
-        }
-    }
 
     events.push(SimEvent::Jump);
 }
@@ -544,8 +661,10 @@ fn perform_ladder_jump(state: &mut PlayerState, cfg: &PhysicsConfig, events: &mu
     state.tracking_jump = true;
     state.mode = MovementMode::Airborne;
     state.on_ground = false;
+    state.has_ground_entity = false;
     state.ladder_cooldown = 18;
     state.just_jumped = true;
+    state.jump_held = true;
     state.jump_queue_remaining = 0;
     events.push(SimEvent::Jump);
 }
@@ -651,10 +770,12 @@ fn step_ladder_move(
 }
 
 /// Authentic Urban Terror 4.3.4 3-chain Wall-Jump solver.
+/// Uses exact `PM_SlideMove` wall-contact tracking (`state.wall_contact`, `state.wall_contact_normal`)
+/// and exact 3-tier stamina gating (full / weak / exhausted-weak; never blocked at 0 stamina).
 fn try_wall_jump(
     state: &mut PlayerState,
     input: &PlayerInput,
-    world: &CollisionWorld,
+    _world: &CollisionWorld,
     cfg: &PhysicsConfig,
     events: &mut Vec<SimEvent>,
 ) -> bool {
@@ -664,50 +785,36 @@ fn try_wall_jump(
     if cfg.wall_jump_requires_vz_le_zero && state.vel.z > 0.0 {
         return false;
     }
-    if !cfg.infinite_stamina && state.is_exhausted {
+    if !state.wall_contact || state.wall_contact_normal.length_2d_sq() < 0.5 {
         return false;
     }
 
-    let (fwd, right) = flat_angle_vectors(input.yaw);
-    let maxs = state.current_hull_maxs(cfg);
-    let probe = cfg.wall_jump_probe_dist;
+    let (fwd, _) = flat_angle_vectors(input.yaw);
+    let best_normal = state.wall_contact_normal;
 
-    // Probe 8 horizontal directions around the player hull (prioritizing facing & lateral walls)
-    let dirs = [
-        fwd,
-        right,
-        right.mul(-1.0),
-        fwd.mul(-1.0),
-        fwd.add(right).normalize_2d_or_zero(),
-        fwd.sub(right).normalize_2d_or_zero(),
-        fwd.mul(-1.0).add(right).normalize_2d_or_zero(),
-        fwd.mul(-1.0).sub(right).normalize_2d_or_zero(),
-    ];
-
-    let mut best_frac = 1.0_f32;
-    let mut best_normal = Vec3::ZERO;
-
-    for dir in dirs {
-        let end = state.pos.add(dir.mul(probe));
-        let tr = world.box_trace(state.pos, end, cfg.hull_mins, maxs);
-        if tr.fraction < best_frac
-            && !tr.all_solid
-            && tr.plane_normal.z.abs() < 0.25
-            && (tr.surface_flags & surface_flags::NO_WALLJUMP) == 0
-        {
-            best_frac = tr.fraction;
-            best_normal = Vec3::new(tr.plane_normal.x, tr.plane_normal.y, 0.0).normalize_2d_or_zero();
+    // Authentic UrT 4.3.4 3-tier wall-jump stamina gating:
+    // - Infinite stamina or post-deduction stamina >= 15.0: Full WJ (push=200, up=270, horiz=1.0x)
+    // - Pre-deduction stamina >= 15.0 but post < 15.0:      Weak WJ (push=100, up=170, horiz=1.0x)
+    // - Pre-deduction stamina < 15.0 (including 0):         Exhausted Weak WJ (push=100, up=102.5, horiz=0.5x)
+    let (horiz_mult, normal_push, up_vel) = if cfg.infinite_stamina {
+        (1.0_f32, cfg.wall_jump_normal_push, cfg.wall_jump_up_velocity)
+    } else {
+        let pre_stam = state.stamina;
+        let post_stam = (pre_stam - cfg.stamina_walljump_cost).max(0.0);
+        state.stamina = post_stam;
+        if post_stam <= cfg.stamina_exhausted_threshold {
+            state.is_exhausted = true;
         }
-    }
+        if pre_stam < 15.0 {
+            (0.5_f32, 100.0_f32, 102.5_f32)
+        } else if post_stam < 15.0 {
+            (1.0_f32, 100.0_f32, 170.0_f32)
+        } else {
+            (1.0_f32, cfg.wall_jump_normal_push, cfg.wall_jump_up_velocity)
+        }
+    };
 
-    if best_frac >= 1.0 || best_normal.length_2d_sq() < 0.5 {
-        return false;
-    }
-
-    // Authentic UrT 4.3.4 Wall-Jump exit vector:
-    // 1. Preserve 100% of tangential velocity along the wall plane
-    // 2. Apply equal-strength [1.0, 1.0, 1.0] outward push along wall normal (200 QU/s)
-    // 3. Reset vertical velocity cleanly to `wall_jump_up_velocity` (270 QU/s)
+    // Preserve tangential velocity along the wall plane (halved only on exhausted-weak WJ)
     let horiz_vel = Vec3::new(state.vel.x, state.vel.y, 0.0);
     let into_wall = horiz_vel.dot(best_normal);
     let tangential = if into_wall < 0.0 {
@@ -731,24 +838,21 @@ fn try_wall_jump(
         best_normal
     };
 
-    let final_horiz = tangential.add(push_dir.mul(cfg.wall_jump_normal_push));
+    let final_horiz = tangential.mul(horiz_mult).add(push_dir.mul(normal_push));
 
     state.vel.x = final_horiz.x;
     state.vel.y = final_horiz.y;
-    state.vel.z = cfg.wall_jump_up_velocity;
+    state.vel.z = up_vel;
 
     state.wall_jumps_used += 1;
     state.wall_jump_cooldown = cfg.wall_jump_cooldown_ticks;
     state.last_wall_normal = best_normal;
+    state.wall_contact = false;
+    state.wall_contact_normal = Vec3::ZERO;
+    state.has_ground_entity = false;
     state.just_wall_jumped = true;
+    state.jump_held = true;
     state.jump_queue_remaining = 0;
-
-    if !cfg.infinite_stamina {
-        state.stamina = (state.stamina - cfg.stamina_walljump_cost).max(0.0);
-        if state.stamina <= cfg.stamina_exhausted_threshold {
-            state.is_exhausted = true;
-        }
-    }
 
     events.push(SimEvent::WallJump {
         chain: state.wall_jumps_used,
@@ -757,8 +861,10 @@ fn try_wall_jump(
     true
 }
 
-/// Urban Terror Ledge-Grab / Mantle detection:
-/// Triggered when airborne, pressing forward into a waist-level ledge whose top has clear room.
+/// Authentic Urban Terror 4.3.4 Ledge-Grab / Mantle detection:
+/// Triggers ONLY when airborne, not crouched, pressing forward (`input.forward > 0`, jump NOT required),
+/// descending (`vel.z <= 0`), in wall contact facing the ledge wall, and hands near ledge top
+/// (`ledge_top - pos.z in [35.0, 56.0]` with crouched clearance on top).
 fn try_start_ledge_grab(
     state: &mut PlayerState,
     input: &PlayerInput,
@@ -766,17 +872,26 @@ fn try_start_ledge_grab(
     cfg: &PhysicsConfig,
     events: &mut Vec<SimEvent>,
 ) -> bool {
-    if input.forward <= 0.25 || state.vel.z < -260.0 || state.vel.z > 240.0 {
+    if state.is_crouched || input.forward <= 0.01 || state.vel.z > 0.0 {
+        return false;
+    }
+    if !state.wall_contact || state.wall_contact_normal.length_2d_sq() < 0.5 {
         return false;
     }
 
     let (fwd, _) = flat_angle_vectors(input.yaw);
+    let wall_n = state.wall_contact_normal;
+    if fwd.dot(wall_n) > -0.5 {
+        return false;
+    }
+
+    let into_wall = wall_n.mul(-1.0);
     let maxs = state.current_hull_maxs(cfg);
 
-    // 1. Check there is a vertical wall directly ahead
+    // Confirm flush wall contact directly ahead within `ledge_grab_probe_dist` (<= 2 QU)
     let wall_tr = world.box_trace(
         state.pos,
-        state.pos.add(fwd.mul(cfg.ledge_grab_probe_dist)),
+        state.pos.add(into_wall.mul(cfg.ledge_grab_probe_dist.max(2.0))),
         cfg.hull_mins,
         maxs,
     );
@@ -784,17 +899,13 @@ fn try_start_ledge_grab(
         return false;
     }
 
-    // 2. Check upward clearance above current head up to +38 QU
-    let max_climb = 38.0_f32;
-    let probe_start = Vec3::new(
-        state.pos.x + fwd.x * (cfg.ledge_grab_probe_dist + 8.0),
-        state.pos.y + fwd.y * (cfg.ledge_grab_probe_dist + 8.0),
-        state.pos.z + max_climb,
-    );
-    let probe_end = Vec3::new(probe_start.x, probe_start.y, state.pos.z - 8.0);
+    // Probe downward onto the ledge surface ahead of the wall using crouched hull so we both
+    // locate exact `ledge_top` and verify crouched headroom on top of the ledge.
+    let top_xy = state.pos.add(into_wall.mul(cfg.ledge_grab_probe_dist.max(2.0) + 6.0));
+    let probe_start = Vec3::new(top_xy.x, top_xy.y, state.pos.z + 56.0 - cfg.hull_mins.z);
+    let probe_end = Vec3::new(top_xy.x, top_xy.y, state.pos.z + 30.0 - cfg.hull_mins.z);
     let top_tr = world.box_trace(probe_start, probe_end, cfg.hull_mins, cfg.crouch_hull_maxs);
 
-    // Ledge top must be walkable, not starting solid, and higher than current feet
     if top_tr.start_solid
         || top_tr.all_solid
         || top_tr.fraction >= 1.0
@@ -803,73 +914,63 @@ fn try_start_ledge_grab(
         return false;
     }
 
-    let climb_delta = top_tr.end_pos.z - state.pos.z;
-    if !(12.0..=max_climb).contains(&climb_delta) {
-        return false;
-    }
-
-    // Confirm space directly above our current position to rise cleanly
-    let up_tr = world.box_trace(
-        state.pos,
-        Vec3::new(state.pos.x, state.pos.y, top_tr.end_pos.z + 2.0),
-        cfg.hull_mins,
-        cfg.crouch_hull_maxs,
-    );
-    if up_tr.fraction < 0.95 {
+    let ledge_top = top_tr.end_pos.z + cfg.hull_mins.z; // exact floor Z of ledge surface
+    let delta_z = ledge_top - state.pos.z;
+    if !(35.0..=56.0).contains(&delta_z) {
         return false;
     }
 
     state.mode = MovementMode::LedgeGrab;
-    state.ledge_target_z = top_tr.end_pos.z + 1.0;
-    state.ledge_forward = fwd;
-    state.vel = Vec3::new(0.0, 0.0, cfg.ledge_grab_climb_speed);
-    state.wall_jumps_used = 0;
+    state.ledge_target_z = ledge_top;
+    state.ledge_forward = into_wall;
+    state.vel = Vec3::ZERO;
+    state.has_ground_entity = false;
+    state.wall_contact = false;
+    state.wall_contact_normal = Vec3::ZERO;
     events.push(SimEvent::LedgeGrab);
     true
 }
 
+/// Authentic UrT 4.3.4 vertical mantle climb:
+/// Zeroes horizontal velocity, accelerates vertically with `PM_Accelerate(UP, 70.0, 10.0)`
+/// and zero gravity (`0 -> 6 -> 12 -> ... -> 70.0 QU/s`) with 0 stamina cost.
 fn step_ledge_grab(
     state: &mut PlayerState,
     world: &CollisionWorld,
     cfg: &PhysicsConfig,
     dt: f32,
 ) {
-    let climb_step = cfg.ledge_grab_climb_speed * dt;
-    let next_z = (state.pos.z + climb_step).min(state.ledge_target_z);
-    let maxs = cfg.crouch_hull_maxs;
+    state.vel.x = 0.0;
+    state.vel.y = 0.0;
+    accelerate(&mut state.vel, Vec3::UP, cfg.ledge_grab_climb_speed, 10.0, dt);
+    slide_move(state, world, cfg, dt, false);
+}
 
-    let up_tr = world.box_trace(
-        state.pos,
-        Vec3::new(state.pos.x, state.pos.y, next_z),
-        cfg.hull_mins,
-        maxs,
-    );
-    state.pos = up_tr.end_pos;
-
-    if state.pos.z >= state.ledge_target_z - 0.5 || up_tr.fraction < 1.0 {
-        // Pull forward onto the ledge top
-        let pull_end = state.pos.add(state.ledge_forward.mul(18.0));
-        let fwd_tr = world.box_trace(state.pos, pull_end, cfg.hull_mins, maxs);
-        state.pos = fwd_tr.end_pos;
-        state.vel = state.ledge_forward.mul(cfg.run_speed * 0.55);
-        state.mode = MovementMode::Grounded;
-        state.on_ground = true;
+/// Universal Urban Terror 4.3.4 ground fatigue multiplier below 25% (`0.25 * max_stamina`) stamina:
+/// linearly tapers both standing run (`165..220`) and sprint (`255..340`) from `0.75x` to `1.0x`.
+#[inline]
+fn effective_fatigue_mult(state: &PlayerState, cfg: &PhysicsConfig) -> f32 {
+    if cfg.infinite_stamina || cfg.stamina_fatigue_taper_threshold <= 0.0 {
+        return 1.0;
+    }
+    let threshold = if cfg.stamina_max > 0.0 {
+        let ratio = cfg.stamina_fatigue_taper_threshold / cfg.stamina_max;
+        state.effective_max_stamina(cfg) * ratio
+    } else {
+        cfg.stamina_fatigue_taper_threshold
+    };
+    if threshold <= 0.0 || state.stamina >= threshold {
+        1.0
+    } else {
+        let frac = (state.stamina / threshold).clamp(0.0, 1.0);
+        0.75 + 0.25 * frac
     }
 }
 
-/// Computes effective sprint wishspeed with authentic UrT 4.3.4 linear fatigue taper below 25% (75.0) stamina.
+/// Computes effective sprint wishspeed with authentic UrT 4.3.4 linear fatigue taper below 25% stamina.
 #[inline]
 fn effective_sprint_speed(state: &PlayerState, cfg: &PhysicsConfig) -> f32 {
-    if cfg.infinite_stamina
-        || cfg.stamina_fatigue_taper_threshold <= 0.0
-        || state.stamina >= cfg.stamina_fatigue_taper_threshold
-    {
-        cfg.sprint_speed
-    } else {
-        let floor_speed = cfg.sprint_speed * 0.75; // 255.0 QU/s at 0 stamina right before exhaustion
-        let frac = (state.stamina / cfg.stamina_fatigue_taper_threshold).clamp(0.0, 1.0);
-        floor_speed + (cfg.sprint_speed - floor_speed) * frac
-    }
+    cfg.sprint_speed * effective_fatigue_mult(state, cfg)
 }
 
 fn target_wish_speed(state: &PlayerState, input: &PlayerInput, cfg: &PhysicsConfig) -> f32 {
@@ -886,7 +987,7 @@ fn target_wish_speed(state: &PlayerState, input: &PlayerInput, cfg: &PhysicsConf
     } else if state.is_sprinting {
         effective_sprint_speed(state, cfg)
     } else {
-        cfg.run_speed
+        cfg.run_speed * effective_fatigue_mult(state, cfg)
     };
 
     // Configurable backpedal ratio (real UrT 4.3.4 measured = 1.0)
@@ -900,9 +1001,18 @@ fn target_wish_speed(state: &PlayerState, input: &PlayerInput, cfg: &PhysicsConf
     // Weapon weight multiplier (1.0 for standalone pmove tests; weapon-driven in GameWorld)
     base *= state.weapon_speed_mult.clamp(0.5, 1.25);
 
-    // Leg injury limp & severe landing fatigue speed penalties
-    if state.limp_ticks > 0 {
-        base *= cfg.leg_limp_speed_scale;
+    // Authentic UrT 4.3.4 leg-wound periodic limp (250ms cycle on commandTime % 500):
+    // - Slow phase (commandTime % 500 < 250): overrides ground wishspeed to 0.60 * run_speed (132 QU/s)
+    // - Fast phase (commandTime % 500 >= 250): caps standing speed to 0.75x (165) when hp < 25 else 0.80x (176),
+    //   while crouched returns to normal crouch_speed (99 QU/s).
+    if (state.leg_wound || state.limp_ticks > 0) && !cfg.infinite_stamina {
+        let slow_phase = state.command_time_ms.rem_euclid(500) < 250;
+        if slow_phase {
+            base = cfg.run_speed * 0.60;
+        } else if !state.is_crouched {
+            let fast_scale = if state.health < 25.0 { 0.75 } else { 0.80 };
+            base = base.min(cfg.run_speed * fast_scale);
+        }
     }
     if state.landing_slow_ticks > 0 {
         base *= 0.80;
@@ -924,9 +1034,14 @@ fn compute_wish_dir(input: &PlayerInput) -> (Vec3, f32) {
     }
 }
 
-/// Exact Quake III `PM_Friction`.
+/// Exact Quake III `PM_Friction`: computes 2D speed when walking (ignoring slope Z)
+/// and scales ALL 3 velocity axes (`vx, vy, vz`) uniformly.
 fn apply_friction(state: &mut PlayerState, friction_coeff: f32, cfg: &PhysicsConfig, dt: f32) {
-    let speed = state.vel.length_2d();
+    let speed = if state.on_ground {
+        state.vel.length_2d()
+    } else {
+        state.vel.length()
+    };
     if speed < 1.0 {
         state.vel.x = 0.0;
         state.vel.y = 0.0;
@@ -936,8 +1051,7 @@ fn apply_friction(state: &mut PlayerState, friction_coeff: f32, cfg: &PhysicsCon
     let drop = control * friction_coeff * dt;
     let new_speed = (speed - drop).max(0.0);
     let scale = new_speed / speed;
-    state.vel.x *= scale;
-    state.vel.y *= scale;
+    state.vel = state.vel.mul(scale);
 }
 
 /// Exact Quake III / Urban Terror `PM_Accelerate` (dot-product projection clamp).
@@ -958,29 +1072,10 @@ fn accelerate(vel: &mut Vec3, wish_dir: Vec3, wish_speed: f32, accel: f32, dt: f
     vel.z += accel_speed * wish_dir.z;
 }
 
-/// Exact Quake III `AngleVectors` + `VectorNormalize` + `PM_CmdScale` ground wish-velocity
-/// builder used by `walk_move` (reproduces Q3/UrT 4.3.4 `wishspeed > run_speed` accel parity).
-fn compute_ground_wish_q3(
-    state: &PlayerState,
-    input: &PlayerInput,
-    cfg: &PhysicsConfig,
-) -> (Vec3, f32) {
-    let cmd_unit = if input.has_button(buttons::WALK) {
-        64.0_f32
-    } else {
-        127.0_f32
-    };
-    let fmove = (input.forward.clamp(-1.0, 1.0) * cmd_unit).round();
-    let smove = (input.right.clamp(-1.0, 1.0) * cmd_unit).round();
-    let max_cmd = fmove.abs().max(smove.abs());
-    if max_cmd < 1e-4 {
-        return (Vec3::ZERO, 0.0);
-    }
-
-    // Q3 `PM_UpdateViewAngles` quantizes yaw & pitch to signed 16-bit shorts.
-    // Real UrT 4.3.4 applies a +2000 short (+10.986328125 deg) viewangles[PITCH] baseline
-    // on cmd->angles[0] before `AngleVectors`, affecting `cp = cos(pitch)` prior to
-    // `VectorNormalize(pml.forward)` in `PM_WalkMove`.
+/// Exact Quake III `AngleVectors` projected flat (Z=0) with signed 16-bit Q3 yaw/pitch
+/// quantization and UrT 4.3.4's +2000 short (+10.986328125 deg) viewangles[PITCH] baseline.
+/// Shared by both `walk_move`/`powerslide_move` and `air_move`.
+fn q3_angle_vectors_flat(input: &PlayerInput, cfg: &PhysicsConfig) -> (Vec3, Vec3) {
     let (yaw_deg, pitch_deg) = if cfg.snap_velocity_q3 {
         let sh_yaw = ((input.yaw.to_degrees() * (65536.0 / 360.0)).round() as i32) as i16;
         let sh_pitch =
@@ -1000,58 +1095,114 @@ fn compute_ground_wish_q3(
     let angle_p = pitch_deg * deg2rad;
     let cp = (angle_p as f64).cos() as f32;
 
-    // Exact Q3 `AngleVectors` -> project flat -> `VectorNormalize(pml.forward)` & `VectorNormalize(pml.right)`
-    let mut fx = cp * cy;
-    let mut fy = cp * sy;
-    let lf = (fx * fx + fy * fy).sqrt();
-    if lf > 0.0 {
-        let ilf = 1.0 / lf;
-        fx *= ilf;
-        fy *= ilf;
+    (Vec3::new(cp * cy, cp * sy, 0.0), Vec3::new(sy, -cy, 0.0))
+}
+
+#[inline]
+fn q3_vector_normalize(v: Vec3) -> (Vec3, f32) {
+    let len = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if len > 0.0 {
+        let ilen = 1.0 / len;
+        (Vec3::new(v.x * ilen, v.y * ilen, v.z * ilen), len)
+    } else {
+        (Vec3::ZERO, 0.0)
+    }
+}
+
+/// Exact Quake III `AngleVectors` + slope `PM_ClipVelocity` + `VectorNormalize` + `PM_CmdScale`
+/// ground wish-velocity builder used by `walk_move` and `powerslide_move`.
+fn compute_ground_wish_q3(
+    state: &PlayerState,
+    input: &PlayerInput,
+    cfg: &PhysicsConfig,
+) -> (Vec3, f32) {
+    let cmd_unit = if input.has_button(buttons::WALK) {
+        64.0_f32
+    } else {
+        127.0_f32
+    };
+    let fmove = (input.forward.clamp(-1.0, 1.0) * cmd_unit).round();
+    let smove = (input.right.clamp(-1.0, 1.0) * cmd_unit).round();
+    // Exact Q3 `PM_WalkMove` + `PM_CmdScale`: `upmove` is ALWAYS -127 when crouch is held
+    // (even when `BUTTON_WALKING` halves fmove/smove to +/-64!), while positive `upmove` (Jump)
+    // does not reduce ground wishspeed.
+    let umove = if input.has_button(buttons::CROUCH) {
+        -127.0_f32
+    } else {
+        0.0_f32
+    };
+    let max_horiz = fmove.abs().max(smove.abs());
+    if max_horiz < 1e-4 {
+        return (Vec3::ZERO, 0.0);
+    }
+    let max_cmd = max_horiz.max(umove.abs());
+
+    let (mut fwd, mut right) = q3_angle_vectors_flat(input, cfg);
+
+    // Exact Q3 `PM_WalkMove`: project `pml.forward` and `pml.right` onto `ground_normal`
+    // before normalizing (on flat ground normal=(0,0,1), backoff=0 -> bit-identical!).
+    if state.on_ground && state.ground_normal.length_sq() > 0.5 && state.ground_normal.z < 0.9999 {
+        fwd = clip_velocity(fwd, state.ground_normal, cfg.overclip);
+        right = clip_velocity(right, state.ground_normal, cfg.overclip);
     }
 
-    let mut rx = sy;
-    let mut ry = -cy;
-    let lr = (rx * rx + ry * ry).sqrt();
-    if lr > 0.0 {
-        let ilr = 1.0 / lr;
-        rx *= ilr;
-        ry *= ilr;
-    }
+    let (fwd, _) = q3_vector_normalize(fwd);
+    let (right, _) = q3_vector_normalize(right);
 
-    let wx = fx * fmove + rx * smove;
-    let wy = fy * fmove + ry * smove;
-    let wlen = (wx * wx + wy * wy).sqrt();
+    let wish_vel = Vec3::new(
+        fwd.x * fmove + right.x * smove,
+        fwd.y * fmove + right.y * smove,
+        fwd.z * fmove + right.z * smove,
+    );
+    let (wish_dir, wlen) = q3_vector_normalize(wish_vel);
     if wlen <= 1e-6 {
         return (Vec3::ZERO, 0.0);
     }
-    let iwlen = 1.0 / wlen;
-    let wish_dir = Vec3::new(wx * iwlen, wy * iwlen, 0.0);
 
-    // Base `ps->speed` (for WALK, Q3 scales run_speed by 64/127 via cmd_unit = 64)
-    let ps_speed = if input.has_button(buttons::WALK) && !state.is_crouched && (!state.is_exhausted || cfg.infinite_stamina) {
-        let mut s = cfg.run_speed;
-        if input.forward < -0.01 && (cfg.backpedal_scale - 1.0).abs() > 1e-5 {
-            let f = (-input.forward).clamp(0.0, 1.0);
-            let r = input.right.abs().clamp(0.0, 1.0);
-            let back_ratio = f / (f + r).max(1e-6);
-            s *= 1.0 - (1.0 - cfg.backpedal_scale) * back_ratio;
-        }
-        s *= state.weapon_speed_mult.clamp(0.5, 1.25);
-        if state.limp_ticks > 0 {
-            s *= cfg.leg_limp_speed_scale;
-        }
-        if state.landing_slow_ticks > 0 {
-            s *= 0.80;
-        }
-        s
+    // Exact Q3/UrT `PM_WalkMove`: compute `PM_CmdScale` against uncrouched `ps->speed` first
+    // (with universal `<25%` fatigue taper on standing run/sprint, NOT on WALK or crouch),
+    // then apply stance / leg-wound caps AFTER `PM_CmdScale`!
+    let mut ps_speed = if !cfg.infinite_stamina && state.is_exhausted {
+        cfg.exhausted_speed
+    } else if state.is_sprinting && !state.is_crouched {
+        effective_sprint_speed(state, cfg)
+    } else if input.has_button(buttons::WALK) || state.is_crouched {
+        cfg.run_speed
     } else {
-        target_wish_speed(state, input, cfg)
+        cfg.run_speed * effective_fatigue_mult(state, cfg)
     };
 
-    let total = (fmove * fmove + smove * smove).sqrt();
+    if input.forward < -0.01 && (cfg.backpedal_scale - 1.0).abs() > 1e-5 {
+        let f = (-input.forward).clamp(0.0, 1.0);
+        let r = input.right.abs().clamp(0.0, 1.0);
+        let back_ratio = f / (f + r).max(1e-6);
+        ps_speed *= 1.0 - (1.0 - cfg.backpedal_scale) * back_ratio;
+    }
+    ps_speed *= state.weapon_speed_mult.clamp(0.5, 1.25);
+    if state.landing_slow_ticks > 0 {
+        ps_speed *= 0.80;
+    }
+
+    let total = (fmove * fmove + smove * smove + umove * umove).sqrt();
     let scale = (ps_speed * max_cmd) / (127.0 * total);
-    let wish_speed = wlen * scale;
+    let mut wish_speed = wlen * scale;
+
+    if (state.leg_wound || state.limp_ticks > 0) && !cfg.infinite_stamina {
+        let slow_phase = state.command_time_ms.rem_euclid(500) < 250;
+        if slow_phase {
+            // Leg-wound slow phase clamps post-CmdScale wishspeed to 0.60 * run_speed (132 QU/s)
+            // even while crouched (matches D10 & D11!).
+            wish_speed = wish_speed.min(cfg.run_speed * 0.60);
+        } else if state.is_crouched {
+            wish_speed = wish_speed.min(cfg.crouch_speed * state.weapon_speed_mult.clamp(0.5, 1.25));
+        } else {
+            let fast_scale = if state.health < 25.0 { 0.75 } else { 0.80 };
+            wish_speed = wish_speed.min(cfg.run_speed * fast_scale);
+        }
+    } else if state.is_crouched {
+        let crouch_cap = target_wish_speed(state, input, cfg);
+        wish_speed = wish_speed.min(crouch_cap);
+    }
     (wish_dir, wish_speed)
 }
 
@@ -1085,16 +1236,19 @@ fn walk_move(
 
     accelerate(&mut state.vel, wish_dir, wish_speed, accel, dt);
 
+    // If completely stationary horizontally after friction + accel, zero residual vertical
+    // velocity instead of amplifying `overclip` (1.001) epsilon into a vertical pogo bounce.
+    if state.vel.length_2d_sq() < 1e-6 {
+        state.vel = Vec3::ZERO;
+        return;
+    }
+
     // Project velocity cleanly onto the ground plane while preserving speed
     let speed = state.vel.length();
     state.vel = clip_velocity(state.vel, state.ground_normal, cfg.overclip);
     let clipped_len = state.vel.length();
     if clipped_len > 1e-6 {
         state.vel = state.vel.mul(speed / clipped_len);
-    }
-
-    if state.vel.length_2d_sq() < 1e-6 {
-        return;
     }
 
     step_slide_move(state, world, cfg, dt, false);
@@ -1143,12 +1297,11 @@ fn powerslide_move(
         }
     }
 
-    // Optional gentle lateral steering while powersliding
+    // Authentic UrT 4.3.4 powerslide steering via standard Q3 `PM_Accelerate` (wish_speed=99, accel=5.0)
     if cfg.powerslide_steer_accel > 0.0 {
-        let (wish_dir, wish_scale) = compute_wish_dir(input);
-        if wish_scale > 0.01 {
-            let steer_wish_speed = cfg.crouch_speed * wish_scale;
-            accelerate(&mut state.vel, wish_dir, steer_wish_speed, cfg.powerslide_steer_accel, dt);
+        let (wish_dir, wish_speed) = compute_ground_wish_q3(state, input, cfg);
+        if wish_speed > 1e-4 {
+            accelerate(&mut state.vel, wish_dir, wish_speed, cfg.powerslide_steer_accel, dt);
         }
     }
 
@@ -1171,42 +1324,69 @@ fn air_move(
     cfg: &PhysicsConfig,
     dt: f32,
 ) {
-    let (wish_dir, _) = compute_wish_dir(input);
+    // Exact Quake III / UrT 4.3.4 `PM_AirMove` using quantized Q3 `AngleVectors` + `PM_CmdScale`
+    let (fwd_raw, right_raw) = q3_angle_vectors_flat(input, cfg);
+    let (fwd, _) = q3_vector_normalize(fwd_raw);
+    let (right, _) = q3_vector_normalize(right_raw);
 
-    // Exact Quake III / UrT 4.3.4 `PM_CmdScale` in `PM_AirMove` (includes `upmove` from JUMP/CROUCH!)
-    let f = input.forward.clamp(-1.0, 1.0);
-    let r = input.right.clamp(-1.0, 1.0);
-    let u = if input.has_button(buttons::JUMP) {
-        1.0_f32
+    let cmd_unit = if input.has_button(buttons::WALK) {
+        64.0_f32
+    } else {
+        127.0_f32
+    };
+    let fmove = (input.forward.clamp(-1.0, 1.0) * cmd_unit).round();
+    let smove = (input.right.clamp(-1.0, 1.0) * cmd_unit).round();
+    let umove = if input.has_button(buttons::JUMP) {
+        127.0_f32
     } else if input.has_button(buttons::CROUCH) {
-        -1.0_f32
+        -127.0_f32
     } else {
         0.0_f32
     };
-    let max_c = f.abs().max(r.abs()).max(u.abs());
-    let total = (f * f + r * r + u * u).sqrt();
-    let horiz = (f * f + r * r).sqrt();
-    let air_scale = if max_c > 1e-6 && total > 1e-6 {
-        (max_c / total) * horiz
-    } else {
-        0.0
-    };
 
-    // Pure-forward sprint works in midair (340 QU/s); strafing uses run speed (220 QU/s)
-    let base_air_speed = if state.is_sprinting {
-        effective_sprint_speed(state, cfg)
-    } else if !cfg.infinite_stamina && state.is_exhausted {
-        cfg.exhausted_speed
-    } else if state.is_crouched {
-        cfg.crouch_speed
-    } else if input.has_button(buttons::WALK) {
-        cfg.walk_speed
+    let wish_vel = Vec3::new(
+        fwd.x * fmove + right.x * smove,
+        fwd.y * fmove + right.y * smove,
+        0.0,
+    );
+    let (wish_dir, wlen) = q3_vector_normalize(wish_vel);
+
+    let max_c = fmove.abs().max(smove.abs()).max(umove.abs());
+    let total = (fmove * fmove + smove * smove + umove * umove).sqrt();
+
+    // Authentic UrT 4.3.4 `PM_AirMove` speed rules:
+    // - Pure-forward sprint uses full `sprint_speed` (340.0) with NO ground `<75` fatigue taper,
+    //   and applies even on a crouch-jump takeoff tick (checked AFTER `perform_ground_jump`!)
+    // - Mid-air crouch & exhaustion do NOT cap `air_move` below `run_speed` (220.0);
+    //   crouched air scaling comes purely from `umove = -127` in `PM_CmdScale`!
+    let pure_forward = input.forward > 0.01 && input.right.abs() < 0.01;
+    let air_sprinting = input.has_button(buttons::SPRINT)
+        && !input.has_button(buttons::WALK)
+        && pure_forward
+        && (cfg.infinite_stamina || !state.is_exhausted);
+    let ps_speed = if air_sprinting {
+        cfg.sprint_speed
     } else {
         cfg.run_speed
     };
-    let wish_speed = base_air_speed * air_scale;
+    let scale = if max_c > 1e-4 && total > 1e-4 {
+        (ps_speed * max_c) / (127.0 * total)
+    } else {
+        0.0
+    };
+    let wish_speed = wlen * scale;
 
     accelerate(&mut state.vel, wish_dir, wish_speed, cfg.air_accelerate, dt);
+
+    // Exact Q3 `PM_AirMove`: if touching a steep non-walkable ground plane (`pml.groundPlane && !pml.walking`),
+    // clip velocity onto the steep slope plane before `PM_StepSlideMove`.
+    if state.has_ground_plane && !state.on_ground {
+        state.vel = clip_velocity(state.vel, state.ground_normal, cfg.overclip);
+    }
+
+    // Clear airborne wall contact before this tick's `step_slide_move` records any fresh wall hit
+    state.wall_contact = false;
+    state.wall_contact_normal = Vec3::ZERO;
 
     step_slide_move(state, world, cfg, dt, true);
 }
@@ -1219,20 +1399,20 @@ fn slide_move(
     dt: f32,
     gravity: bool,
 ) -> bool {
+    let mut primal_vel = state.vel;
     let mut end_vel = state.vel;
     if gravity {
         end_vel.z -= cfg.gravity * dt;
         state.vel.z = (state.vel.z + end_vel.z) * 0.5;
-        if state.on_ground {
+        primal_vel.z = end_vel.z;
+        if state.has_ground_plane {
             state.vel = clip_velocity(state.vel, state.ground_normal, cfg.overclip);
         }
     }
-
-    let primal_vel = state.vel;
     let mut planes = [Vec3::ZERO; MAX_CLIP_PLANES];
     let mut num_planes = 0usize;
 
-    if state.on_ground {
+    if state.has_ground_plane {
         planes[0] = state.ground_normal;
         num_planes = 1;
     }
@@ -1266,6 +1446,19 @@ fn slide_move(
 
         bumped = true;
         time_left -= time_left * tr.fraction;
+
+        // Authentic UrT 4.3.4 wall-contact tracking (`PMF_WALLJUMP` / bit 2048):
+        // Record the LAST vertical wall plane contacted during airborne `PM_SlideMove`.
+        if gravity
+            && tr.plane_normal.z.abs() < 0.25
+            && (tr.surface_flags & surface_flags::NO_WALLJUMP) == 0
+        {
+            let wn = Vec3::new(tr.plane_normal.x, tr.plane_normal.y, 0.0).normalize_2d_or_zero();
+            if wn.length_2d_sq() > 0.5 {
+                state.wall_contact = true;
+                state.wall_contact_normal = wn;
+            }
+        }
 
         if num_planes >= MAX_CLIP_PLANES {
             state.vel = Vec3::ZERO;
@@ -1343,15 +1536,20 @@ fn slide_move(
         state.vel = end_vel;
     }
 
-    // Prevent tiny backward bounce in acute corners
-    if !gravity && state.vel.dot(primal_vel) <= 0.0 {
+    // Exact Q3 `bg_slidemove.c` line 236: restore `primal_vel` (with `end_vel.z` when gravity)
+    // during `pm_time` (`PMF_TIME_LAND` 250ms window after landing).
+    if state.pm_time_ms > 0 {
+        state.vel = primal_vel;
+    } else if !gravity && state.vel.dot(primal_vel) <= 0.0 {
+        // Prevent tiny backward bounce in acute corners
         state.vel = Vec3::ZERO;
     }
 
     bumped
 }
 
-/// Exact Quake III `PM_StepSlideMove`: smoothly steps up stairs/curbs up to `cfg.step_size` (18 QU).
+/// Exact Urban Terror 4.3.4 `PM_StepSlideMove`: smoothly steps up stairs, curbs, and ledge tops
+/// up to `cfg.step_size` (18 QU), including while rising in mid-air onto mantle/jump ledges.
 fn step_slide_move(
     state: &mut PlayerState,
     world: &CollisionWorld,
@@ -1367,20 +1565,10 @@ fn step_slide_move(
     }
 
     let maxs = state.current_hull_maxs(cfg);
-
-    // Only attempt stair step-up if near walkable ground or moving upward slowly
-    let down_check = world.box_trace(
-        start_pos,
-        Vec3::new(start_pos.x, start_pos.y, start_pos.z - cfg.step_size),
-        cfg.hull_mins,
-        maxs,
-    );
-    if state.vel.z > 0.0 && (down_check.fraction == 1.0 || down_check.plane_normal.z < cfg.min_walk_normal) {
-        return;
-    }
-
     let slide_pos = state.pos;
     let slide_vel = state.vel;
+    let slide_wc = state.wall_contact;
+    let slide_wn = state.wall_contact_normal;
 
     // Step up from start_pos
     let up_target = Vec3::new(start_pos.x, start_pos.y, start_pos.z + cfg.step_size);
@@ -1392,6 +1580,8 @@ fn step_slide_move(
 
     state.pos = up_tr.end_pos;
     state.vel = start_vel;
+    state.wall_contact = false;
+    state.wall_contact_normal = Vec3::ZERO;
     slide_move(state, world, cfg, dt, gravity);
 
     // Step back down onto the stair surface
@@ -1410,6 +1600,8 @@ fn step_slide_move(
     if slide_dist >= step_dist {
         state.pos = slide_pos;
         state.vel = slide_vel;
+        state.wall_contact = slide_wc;
+        state.wall_contact_normal = slide_wn;
     }
 }
 
@@ -1623,23 +1815,32 @@ mod tests {
 
         let mut wall_jumps = 0u8;
         for _attempt in 0..5 {
-            // Release jump & wait until apex/descending (UrT 4.3.4 requires vel.z <= 0) and cooldown expires
+            // Release jump & press into the +Y wall (`y=20`, flush at `y=4.875`) until descending
+            // so authentic `PM_SlideMove` wall contact is established
             for _ in 0..60 {
-                state.pos.y = 2.0;
+                state.pos.y = 4.5;
                 state.pos.z = state.pos.z.max(120.0);
+                state.vel.y = 120.0;
                 state.on_ground = false;
-                pmove_step(&mut state, &PlayerInput::default(), &world, &cfg);
-                if state.wall_jump_cooldown == 0 && state.vel.z <= 0.0 {
+                pmove_step(
+                    &mut state,
+                    &PlayerInput {
+                        right: -1.0,
+                        ..Default::default()
+                    },
+                    &world,
+                    &cfg,
+                );
+                if state.wall_jump_cooldown == 0 && state.vel.z <= 0.0 && state.wall_contact {
                     break;
                 }
             }
-            // Fresh jump press against wall while descending
-            state.pos.y = 2.0;
+            // Fresh jump press against wall while descending with active wall contact
             state.pos.z = state.pos.z.max(120.0);
-            state.on_ground = false;
             pmove_step(
                 &mut state,
                 &PlayerInput {
+                    right: -1.0,
                     buttons: buttons::JUMP,
                     ..Default::default()
                 },
@@ -1662,31 +1863,50 @@ mod tests {
         let mut state = PlayerState::spawn(Vec3::new(0.0, 0.0, 24.125), 0.0, &cfg);
         pmove_step(&mut state, &PlayerInput::default(), &world, &cfg);
 
-        // Give sprint-air velocity (340 QU/s) AND empty stamina (authentic UrT allows powersliding at 0 stamina!)
+        // 1. Flat grounded crouch while sprinting at 340 QU/s must NEVER powerslide (authentic UrT 4.3.4!)
         state.vel = Vec3::new(340.0, 0.0, 0.0);
-        state.stamina = 0.0;
-        state.is_exhausted = true;
-
         let slide_in = PlayerInput {
             forward: 1.0,
             buttons: buttons::CROUCH,
             ..Default::default()
         };
         pmove_step(&mut state, &slide_in, &world, &cfg);
-        assert_eq!(state.mode, MovementMode::Powersliding);
-        assert!(state.is_crouched);
-        assert_eq!(state.view_height, 20.0);
+        assert_eq!(
+            state.mode,
+            MovementMode::Grounded,
+            "flat grounded crouch must decelerate via normal friction and NEVER powerslide"
+        );
+
+        // 2. Crouch-landing from mid-air at 340 QU/s with 0 stamina MUST trigger Powersliding!
+        // Start at z = 25.0 with vz = -200 so slide_move touches down cleanly on tick 1 at 340 QU/s.
+        let mut air_slide = PlayerState::spawn(Vec3::new(0.0, 0.0, 25.0), 0.0, &cfg);
+        air_slide.on_ground = false;
+        air_slide.has_ground_entity = false;
+        air_slide.is_crouched = true;
+        air_slide.vel = Vec3::new(340.0, 0.0, -200.0);
+        air_slide.stamina = 0.0;
+        air_slide.is_exhausted = true;
+
+        for _ in 0..10 {
+            pmove_step(&mut air_slide, &slide_in, &world, &cfg);
+            if air_slide.on_ground {
+                break;
+            }
+        }
+        assert_eq!(air_slide.mode, MovementMode::Powersliding);
+        assert!(air_slide.is_crouched);
+        assert_eq!(air_slide.view_height, 20.0);
 
         // Real UrT 4.3.4 powerslide decays linearly at -150 QU/s^2 (-1 QU/s snapped per 8ms tick)
         // for ~40 ticks from 340 down to 300 QU/s!
         for _ in 0..31 {
-            pmove_step(&mut state, &slide_in, &world, &cfg);
+            pmove_step(&mut air_slide, &slide_in, &world, &cfg);
         }
-        assert_eq!(state.mode, MovementMode::Powersliding);
+        assert_eq!(air_slide.mode, MovementMode::Powersliding);
         assert!(
-            (state.horizontal_speed - 308.0).abs() <= 2.0,
+            (air_slide.horizontal_speed - 308.0).abs() <= 2.0,
             "UrT 4.3.4 powerslide from 340 should glide linearly to ~308 QU/s after 32 ticks, got {:.1} QU/s",
-            state.horizontal_speed
+            air_slide.horizontal_speed
         );
     }
 
@@ -1797,12 +2017,19 @@ mod tests {
 
             // Bounce naturally between +Y and -Y walls for up to 3 wall-jumps (zero state tampering!)
             let mut wj_count = 0u8;
-            for tick in 0..220 {
-                // Alternate tapping JUMP whenever airborne, cooldown == 0, and near either wall
-                let near_wall = state.pos.y.abs() > 22.0;
-                let press_jump =
-                    !state.on_ground && state.wall_jump_cooldown == 0 && near_wall && (tick % 2 == 1);
+            let mut prev_pressed_jump = true;
+            for _tick in 0..260 {
+                // Steer gently toward the target wall (`wj_count` even -> +Y wall via right=-1,
+                // odd -> -Y wall via right=+1) so `PM_SlideMove` establishes authentic wall contact
+                let push_right = if wj_count % 2 == 0 { -1.0 } else { 1.0 };
+                let ready = !state.on_ground
+                    && state.wall_contact
+                    && state.wall_jump_cooldown == 0
+                    && state.vel.z <= 0.0;
+                let press_jump = ready && !prev_pressed_jump;
+                prev_pressed_jump = press_jump;
                 let inp = PlayerInput {
+                    right: push_right,
                     buttons: if press_jump { buttons::JUMP } else { buttons::NONE },
                     ..Default::default()
                 };
@@ -1862,9 +2089,14 @@ mod tests {
 
     #[test]
     fn holding_space_auto_hops_cleanly_on_landing_without_friction_loss() {
-        let cfg = PhysicsConfig::urt_jump_mode();
-        assert!(cfg.auto_hop_on_hold);
-        assert_eq!(cfg.jump_queue_ticks, 6);
+        // Authentic UrT 4.3.4 default (`PMF_JUMP_HELD`) disables auto-hop on hold
+        assert!(!PhysicsConfig::urt_authentic().auto_hop_on_hold);
+        assert_eq!(PhysicsConfig::urt_authentic().jump_queue_ticks, 0);
+
+        // When explicitly enabled, auto-hop cleanly chains landings with zero friction loss
+        let mut cfg = PhysicsConfig::urt_jump_mode();
+        cfg.auto_hop_on_hold = true;
+        cfg.jump_queue_ticks = 6;
         let world = flat_world();
         let mut state = PlayerState::spawn(Vec3::new(0.0, 0.0, 24.03125), 0.0, &cfg);
 
@@ -1949,16 +2181,10 @@ mod tests {
         pmove_step(&mut state, &slide_in, &world, &cfg);
         assert_eq!(
             state.mode,
-            MovementMode::Powersliding,
-            "holding crouch at >= 300 QU/s sprint speed must trigger Powersliding"
+            MovementMode::Grounded,
+            "authentic UrT 4.3.4: flat grounded crouch while sprinting must NOT trigger Powersliding"
         );
-
-        // Glide linearly at -1 QU/s per 8ms tick for 20 ticks (329 -> ~308 QU/s, still >= 300 QU/s)
-        for _ in 0..20 {
-            pmove_step(&mut state, &slide_in, &world, &cfg);
-        }
-        assert_eq!(state.mode, MovementMode::Powersliding);
-        assert!(state.horizontal_speed >= cfg.powerslide_stop_speed);
+        assert!(state.is_crouched);
 
         // 2. Authentic UrT 4.3.4 sprint-jump -> hold CROUCH in mid-air -> land at 340 QU/s into Powersliding!
         let mut air_state = PlayerState::spawn(Vec3::new(0.0, 0.0, 24.125), 0.0, &cfg);

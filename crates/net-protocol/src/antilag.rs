@@ -338,8 +338,9 @@ mod tests {
             history.record_pose(tick, 7, &target, &cfg);
         }
 
-        // Shooter aims at where target stood at tick 10: X = 80.0, Y = 200.0, Z_head = 24 + 26 = 50.0
-        let shooter_origin = Vec3::new(80.0, 0.0, 50.0);
+        // Shooter aims at where target stood at tick 10: X = 80.0, Y = 200.0,
+        // Z_head = 24 + 39 = 63.0 (authentic UrT 4.3.4 standing hull maxs.z = 45.0, head = [33, 45])
+        let shooter_origin = Vec3::new(80.0, 0.0, 63.0);
         let aim_dir = Vec3::new(0.0, 1.0, 0.0);
 
         // Without rewind (tick 25, target is now at X = 200): ray misses completely!

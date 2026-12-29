@@ -343,6 +343,7 @@ impl GameWorld {
         let heal_cap = if has_medkit { 90.0 } else { 50.0 };
         let needs_bandage = self.player.bleed_stacks > 0
             || self.player.limp_ticks > 0
+            || self.player.leg_wound
             || self.player.health < heal_cap;
         if !needs_bandage {
             return false;
@@ -541,6 +542,7 @@ impl GameWorld {
             self.player.health = 100.0;
             self.player.bleed_stacks = 0;
             self.player.limp_ticks = 0;
+            self.player.leg_wound = false;
             self.player.stamina = self.cfg.stamina_max;
             self.player.is_exhausted = false;
         }
@@ -655,6 +657,7 @@ impl GameWorld {
                 let heal_amount = if has_medkit { 50.0 } else { 20.0 };
                 self.player.bleed_stacks = 0;
                 self.player.limp_ticks = 0;
+                self.player.leg_wound = false;
                 self.bleed_tick_accum = 0;
                 if self.player.health < heal_cap {
                     self.player.health = (self.player.health + heal_amount).min(heal_cap);
@@ -1532,19 +1535,23 @@ mod tests {
         assert!(fall_state.bleed_stacks > 0, "severe fall (>680 QU/s) must cause bleeding");
         assert!(events.iter().any(|e| matches!(e, SimEvent::Land { .. })));
 
-        // 3. Ramp-jump preserves upward slope velocity (run from flat floor onto East Ramp)
+        // 3. Authentic UrT 4.3.4 ramp-jump has ramp_jump_boost = 0.0 (no artificial Z boost);
+        //    verifying both authentic zero-boost and configurable ramp_jump_boost = 0.75!
         let arena = build_calibration_arena();
         let arena_world = CollisionWorld::new(arena.brushes);
-        let jump_cfg = PhysicsConfig::urt_jump_mode();
+        let auth_cfg = PhysicsConfig::urt_jump_mode();
+        assert_eq!(auth_cfg.ramp_jump_boost, 0.0);
+        let mut boost_cfg = PhysicsConfig::urt_jump_mode();
+        boost_cfg.ramp_jump_boost = 0.75;
         // East Ramp: (380..612, 80..240, 0..96, +x)
-        let mut ramp_state = PlayerState::spawn(Vec3::new(330.0, 160.0, 24.03125), 0.0, &jump_cfg);
+        let mut ramp_state = PlayerState::spawn(Vec3::new(330.0, 160.0, 24.03125), 0.0, &boost_cfg);
         let run_up = PlayerInput {
             forward: 1.0,
             buttons: buttons::SPRINT,
             ..Default::default()
         };
         for _ in 0..75 {
-            pmove_step_with_events(&mut ramp_state, &run_up, &arena_world, &jump_cfg, &mut Vec::new());
+            pmove_step_with_events(&mut ramp_state, &run_up, &arena_world, &boost_cfg, &mut Vec::new());
             if ramp_state.on_ground && ramp_state.ground_normal.z < 0.98 && ramp_state.vel.z > 70.0 {
                 break;
             }
@@ -1562,11 +1569,19 @@ mod tests {
             buttons: buttons::SPRINT | buttons::JUMP,
             ..Default::default()
         };
-        pmove_step_with_events(&mut ramp_state, &ramp_jump_in, &arena_world, &jump_cfg, &mut Vec::new());
+        let mut auth_ramp_state = ramp_state.clone();
+        pmove_step_with_events(&mut auth_ramp_state, &ramp_jump_in, &arena_world, &auth_cfg, &mut Vec::new());
         assert!(
-            ramp_state.vel.z > jump_cfg.jump_velocity + 25.0,
-            "ramp-jump must boost vel.z above {}, got {:.1}",
-            jump_cfg.jump_velocity,
+            (auth_ramp_state.vel.z - 264.0).abs() <= 1.0,
+            "authentic UrT 4.3.4 ramp-jump must overwrite vel.z cleanly without fake boost (expected ~264, got {:.1})",
+            auth_ramp_state.vel.z
+        );
+
+        pmove_step_with_events(&mut ramp_state, &ramp_jump_in, &arena_world, &boost_cfg, &mut Vec::new());
+        assert!(
+            ramp_state.vel.z > boost_cfg.jump_velocity + 25.0,
+            "configured ramp_jump_boost must boost vel.z above {}, got {:.1}",
+            boost_cfg.jump_velocity,
             ramp_state.vel.z
         );
     }
@@ -1982,19 +1997,28 @@ mod tests {
         let mut events = Vec::new();
 
         for _ in 0..3 {
-            // Release jump & reset falling velocity to confirm clean downward-velocity reset
+            // Release jump & glide into the +Y wall (`y = 20`, hull maxs.y = 15 -> flush at y = 4.875)
+            // so authentic `PM_SlideMove` wall contact registers while descending
             for _ in 0..cfg.wall_jump_cooldown_ticks + 2 {
-                state.pos = Vec3::new(0.0, 2.0, 120.0);
-                state.vel = Vec3::new(0.0, 0.0, -250.0);
+                state.pos = Vec3::new(0.0, 4.5, 120.0);
+                state.vel = Vec3::new(0.0, 120.0, -250.0);
                 state.on_ground = false;
-                pmove_step_with_events(&mut state, &PlayerInput::default(), &world, &cfg, &mut Vec::new());
+                pmove_step_with_events(
+                    &mut state,
+                    &PlayerInput {
+                        right: -1.0,
+                        ..Default::default()
+                    },
+                    &world,
+                    &cfg,
+                    &mut Vec::new(),
+                );
             }
-            state.pos = Vec3::new(0.0, 2.0, 120.0);
-            state.vel = Vec3::new(0.0, 0.0, -250.0);
-            state.on_ground = false;
+            assert!(state.wall_contact, "must have active PM_SlideMove wall contact against +Y wall");
             pmove_step_with_events(
                 &mut state,
                 &PlayerInput {
+                    right: -1.0,
                     buttons: buttons::JUMP,
                     ..Default::default()
                 },

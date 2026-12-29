@@ -24,6 +24,8 @@ pub enum MovementMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerState {
     pub tick: u32,
+    #[serde(default)]
+    pub command_time_ms: i32,
     pub pos: Vec3,
     pub vel: Vec3,
     pub yaw: f32,
@@ -31,8 +33,15 @@ pub struct PlayerState {
     pub view_height: f32,
     pub mode: MovementMode,
 
-    // Ground & surface state
+    // Ground & surface state (`has_ground_plane` = Q3 `pml.groundPlane`; `on_ground` = `pml.walking`;
+    // `has_ground_entity` = Q3 `ps->groundEntityNum != ENTITYNUM_NONE`)
     pub on_ground: bool,
+    #[serde(default)]
+    pub has_ground_plane: bool,
+    #[serde(default)]
+    pub has_ground_entity: bool,
+    #[serde(default)]
+    pub pm_time_ms: i32,
     pub ground_normal: Vec3,
     pub ground_surface_flags: u32,
     pub ground_material_id: String,
@@ -45,8 +54,14 @@ pub struct PlayerState {
     pub health: f32,
     pub bleed_stacks: u8,
     pub limp_ticks: u16,
+    #[serde(default)]
+    pub leg_wound: bool,
     pub landing_slow_ticks: u16,
     pub weapon_speed_mult: f32,
+    #[serde(default)]
+    pub crouch_cooldown_ticks: u16,
+    #[serde(default)]
+    pub force_crouch_delay: u8,
 
     // Ladder climbing state
     pub ladder_normal: Vec3,
@@ -55,10 +70,14 @@ pub struct PlayerState {
     // Footstep cadence accumulator (QU)
     pub footstep_dist: f32,
 
-    // UrT 3-chain wall-jump tracking
+    // UrT 3-chain wall-jump & wall-contact tracking (`PM_SlideMove` wall hit)
     pub wall_jumps_used: u8,
     pub wall_jump_cooldown: u16,
     pub last_wall_normal: Vec3,
+    #[serde(default)]
+    pub wall_contact: bool,
+    #[serde(default)]
+    pub wall_contact_normal: Vec3,
     pub just_wall_jumped: bool,
     pub just_jumped: bool,
     pub just_landed_speed: f32,
@@ -87,6 +106,7 @@ impl PlayerState {
     pub fn spawn(pos: Vec3, yaw: f32, cfg: &PhysicsConfig) -> Self {
         Self {
             tick: 0,
+            command_time_ms: 0,
             pos,
             vel: Vec3::ZERO,
             yaw,
@@ -94,6 +114,9 @@ impl PlayerState {
             view_height: cfg.stand_view_height,
             mode: MovementMode::Airborne,
             on_ground: false,
+            has_ground_plane: false,
+            has_ground_entity: false,
+            pm_time_ms: 0,
             ground_normal: Vec3::UP,
             ground_surface_flags: surface_flags::NONE,
             ground_material_id: String::new(),
@@ -104,14 +127,19 @@ impl PlayerState {
             health: 100.0,
             bleed_stacks: 0,
             limp_ticks: 0,
+            leg_wound: false,
             landing_slow_ticks: 0,
             weapon_speed_mult: 1.0,
+            crouch_cooldown_ticks: 0,
+            force_crouch_delay: 0,
             ladder_normal: Vec3::ZERO,
             ladder_cooldown: 0,
             footstep_dist: 0.0,
             wall_jumps_used: 0,
             wall_jump_cooldown: 0,
             last_wall_normal: Vec3::ZERO,
+            wall_contact: false,
+            wall_contact_normal: Vec3::ZERO,
             just_wall_jumped: false,
             just_jumped: false,
             just_landed_speed: 0.0,
@@ -140,10 +168,10 @@ impl PlayerState {
         }
     }
 
-    /// Maximum stamina ceiling scales with health in authentic UrT (below 100 HP caps stamina).
+    /// Maximum stamina ceiling scales directly with health in authentic UrT 4.3.4 (`3 * health`).
     #[inline]
     pub fn effective_max_stamina(&self, cfg: &PhysicsConfig) -> f32 {
-        let hp_ratio = (self.health / 100.0).clamp(0.25, 1.0);
+        let hp_ratio = (self.health / 100.0).clamp(0.0, 1.0);
         cfg.stamina_max * hp_ratio
     }
 }

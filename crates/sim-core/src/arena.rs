@@ -334,13 +334,13 @@ pub fn build_calibration_arena() -> ArenaDefinition {
         surface_flags::NONE,
         Some("Powerslide Lane"),
     );
-    // Overhead Concrete Gate at Z = 44..148 QU (standing hull = 56 QU -> blocked! crouch/slide = 40 QU -> glides under!)
+    // Overhead Concrete Gate at Z = 54..158 QU (standing hull = 69 QU -> blocked! crouch/slide = 48 QU -> glides under!)
     b.add_box(
-        (-920.0, -180.0, 44.0),
-        (-760.0, 60.0, 148.0),
+        (-920.0, -180.0, 54.0),
+        (-760.0, 60.0, 158.0),
         "concrete/urban_wall",
         surface_flags::NONE,
-        Some("Powerslide Gate (44 QU Clearance)"),
+        Some("Powerslide Gate (53 QU Clearance)"),
     );
     // Side pillars supporting the powerslide gate
     b.add_box(

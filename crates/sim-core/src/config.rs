@@ -181,7 +181,7 @@ impl PhysicsConfig {
             jump_velocity: 270.0,
             exhausted_jump_scale: 0.75,
             backpedal_scale: 1.0,
-            ramp_jump_boost: 0.75,
+            ramp_jump_boost: 0.0,
             leg_limp_speed_scale: 0.72,
 
             ladder_speed: 200.0,
@@ -202,13 +202,13 @@ impl PhysicsConfig {
             powerslide_stop_speed: 300.0,
             powerslide_linear_decel: 150.0,
             powerslide_friction: 1.55,
-            powerslide_steer_accel: 0.0,
+            powerslide_steer_accel: 5.0,
             powerslide_entry_boost: 1.0,
             powerslide_slope_accel: 0.0,
 
             ledge_grab_enabled: true,
-            ledge_grab_climb_speed: 235.0,
-            ledge_grab_probe_dist: 16.0,
+            ledge_grab_climb_speed: 70.0,
+            ledge_grab_probe_dist: 2.0,
 
             infinite_stamina: false,
             stamina_max: 300.0,
@@ -223,15 +223,15 @@ impl PhysicsConfig {
             stamina_fatigue_taper_threshold: 75.0,
             stamina_exhausted_threshold: 0.15,
 
-            jump_queue_ticks: 6,
-            auto_hop_on_hold: true,
+            jump_queue_ticks: 0,
+            auto_hop_on_hold: false,
             snap_velocity_q3: true,
             view_height_instant_snap: true,
             wall_jump_requires_vz_le_zero: true,
 
             hull_mins: Vec3::new(-15.0, -15.0, -24.0),
-            stand_hull_maxs: Vec3::new(15.0, 15.0, 32.0),
-            crouch_hull_maxs: Vec3::new(15.0, 15.0, 16.0),
+            stand_hull_maxs: Vec3::new(15.0, 15.0, 45.0),
+            crouch_hull_maxs: Vec3::new(15.0, 15.0, 24.0),
             stand_view_height: 38.0,
             crouch_view_height: 20.0,
         }
@@ -256,6 +256,8 @@ impl PhysicsConfig {
         cfg.run_speed = 320.0;
         cfg.sprint_speed = 320.0;
         cfg.powerslide_min_speed = 290.0;
+        cfg.stand_hull_maxs = Vec3::new(15.0, 15.0, 32.0);
+        cfg.crouch_hull_maxs = Vec3::new(15.0, 15.0, 16.0);
         cfg
     }
 }
