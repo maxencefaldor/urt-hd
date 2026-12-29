@@ -28,4 +28,4 @@ jobs:
       - name: Install JS workspace dependencies
         run: pnpm install
       - name: Typecheck & build web client
-        run: pnpm run typecheck && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build
+        run: pnpm run typecheck && pnpm --filter @urt-hd/audio-engine build && pnpm --filter @urt-hd/net-client build && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build

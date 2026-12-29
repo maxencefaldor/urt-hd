@@ -297,12 +297,39 @@ pub fn build_calibration_arena() -> ArenaDefinition {
     );
 
     // =========================================================================
-    // 4. WEST WING (-X: -1200..-460) — POWERSLIDE UNDERPASS & SLICK ICE LANE
+    // 4. WEST WING (-X: -1200..-260) — DOWNHILL POWERSLIDE RAMP, GATE & SLICK ICE LANE
     // =========================================================================
-    // Powerslide Lane surface marker
+    // Approach ramp climbing up to the West Powerslide Launch Deck (Z = 0 -> 88 QU)
+    b.add_ramp(
+        (-380.0, -180.0, 0.0),
+        (-260.0, 60.0, 88.0),
+        "-x",
+        "concrete/platform_clean",
+        surface_flags::NONE,
+        Some("Powerslide Launch Approach"),
+    );
+    // Elevated Sprint Launch Pad (Z = 88 QU)
+    b.add_box(
+        (-460.0, -180.0, 0.0),
+        (-380.0, 60.0, 88.0),
+        "concrete/platform_clean",
+        surface_flags::NONE,
+        Some("Powerslide Launch Deck (88 QU)"),
+    );
+    // Downhill Powerslide Ramp sloping down toward -X directly into the 44 QU Gate!
+    // (20.1° slope: high at X=-460 Z=88, low at X=-700 Z=0 -> accelerates slides past sprint speed!)
+    b.add_ramp(
+        (-700.0, -180.0, 0.0),
+        (-460.0, 60.0, 88.0),
+        "+x",
+        "asphalt/slide_lane",
+        surface_flags::NONE,
+        Some("Downhill Powerslide Ramp"),
+    );
+    // Powerslide Lane surface marker extending from ramp bottom through the gate
     b.add_box(
         (-1220.0, -180.0, 0.0),
-        (-520.0, 60.0, 1.0),
+        (-700.0, 60.0, 1.0),
         "asphalt/slide_lane",
         surface_flags::NONE,
         Some("Powerslide Lane"),
@@ -375,6 +402,14 @@ pub fn build_calibration_arena() -> ArenaDefinition {
         "asphalt/slide_lane",
         surface_flags::NONE,
         Some("East Ramp"),
+    );
+    // Steel-rung Ladder flush against the West face of East Tactical Deck (Z = 0..96 QU)
+    b.add_box(
+        (604.0, -36.0, 0.0),
+        (612.0, 12.0, 96.0),
+        "ladder/steel_rung",
+        surface_flags::LADDER | surface_flags::NO_WALLJUMP,
+        Some("East Deck Steel Ladder (96 QU)"),
     );
 
     // Ledge-Grab / Crouch-Jump Military Crates (tiered heights: 48, 68, 92 QU)

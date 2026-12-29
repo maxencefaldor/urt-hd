@@ -12,7 +12,7 @@ export default defineConfig({
   },
   preview: {
     port: 5173,
-    allowedHosts: [".trycloudflare.com"],
+    allowedHosts: true,
   },
   build: {
     target: "esnext",

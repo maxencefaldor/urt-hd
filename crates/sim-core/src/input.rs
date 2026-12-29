@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Bitmask flags for discrete player movement buttons.
+/// Bitmask flags for discrete player movement and combat buttons.
 pub mod buttons {
     pub const NONE: u32 = 0;
     pub const JUMP: u32 = 1 << 0;
@@ -8,6 +8,12 @@ pub mod buttons {
     pub const SPRINT: u32 = 1 << 2;
     pub const WALK: u32 = 1 << 3;
     pub const USE: u32 = 1 << 4;
+    pub const FIRE: u32 = 1 << 5;
+    pub const ALT_FIRE: u32 = 1 << 6;
+    pub const RELOAD: u32 = 1 << 7;
+    pub const BANDAGE: u32 = 1 << 8;
+    pub const THROW_GRENADE: u32 = 1 << 9;
+    pub const FIRE_MODE: u32 = 1 << 10;
 }
 
 /// Deterministic per-tick input frame sent from client to sim-core and game-server.

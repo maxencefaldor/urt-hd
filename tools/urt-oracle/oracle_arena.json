@@ -1,0 +1,231 @@
+{
+  "name": "oracle_arena",
+  "brushes": [
+    {
+      "id": 1,
+      "kind": "box",
+      "min": [
+        -4096.0,
+        -4096.0,
+        -64.0
+      ],
+      "max": [
+        4096.0,
+        4096.0,
+        0.0
+      ],
+      "material": "concrete/floor_grid",
+      "slick": false,
+      "label": "main_floor"
+    },
+    {
+      "id": 2,
+      "kind": "box",
+      "min": [
+        -4096.0,
+        -4096.0,
+        1024.0
+      ],
+      "max": [
+        4096.0,
+        4096.0,
+        1088.0
+      ],
+      "material": "concrete/urban_wall",
+      "slick": false,
+      "label": "ceiling"
+    },
+    {
+      "id": 3,
+      "kind": "box",
+      "min": [
+        -4160.0,
+        -4160.0,
+        -64.0
+      ],
+      "max": [
+        -4096.0,
+        4160.0,
+        1088.0
+      ],
+      "material": "concrete/urban_wall",
+      "slick": false,
+      "label": "west_wall"
+    },
+    {
+      "id": 4,
+      "kind": "box",
+      "min": [
+        4096.0,
+        -4160.0,
+        -64.0
+      ],
+      "max": [
+        4160.0,
+        4160.0,
+        1088.0
+      ],
+      "material": "concrete/urban_wall",
+      "slick": false,
+      "label": "east_wall"
+    },
+    {
+      "id": 5,
+      "kind": "box",
+      "min": [
+        -4096.0,
+        4096.0,
+        -64.0
+      ],
+      "max": [
+        4096.0,
+        4160.0,
+        1088.0
+      ],
+      "material": "concrete/urban_wall",
+      "slick": false,
+      "label": "north_wall"
+    },
+    {
+      "id": 6,
+      "kind": "box",
+      "min": [
+        -4096.0,
+        -4160.0,
+        -64.0
+      ],
+      "max": [
+        4096.0,
+        -4096.0,
+        1088.0
+      ],
+      "material": "concrete/urban_wall",
+      "slick": false,
+      "label": "south_wall"
+    },
+    {
+      "id": 7,
+      "kind": "box",
+      "min": [
+        -512.0,
+        256.0,
+        0.0
+      ],
+      "max": [
+        2560.0,
+        320.0,
+        512.0
+      ],
+      "material": "metal/walljump_panel",
+      "slick": false,
+      "label": "walljump_south"
+    },
+    {
+      "id": 8,
+      "kind": "box",
+      "min": [
+        -512.0,
+        448.0,
+        0.0
+      ],
+      "max": [
+        2560.0,
+        512.0,
+        512.0
+      ],
+      "material": "metal/walljump_panel",
+      "slick": false,
+      "label": "walljump_north"
+    },
+    {
+      "id": 9,
+      "kind": "box",
+      "min": [
+        -1280.0,
+        -1024.0,
+        0.0
+      ],
+      "max": [
+        -768.0,
+        -512.0,
+        128.0
+      ],
+      "material": "concrete/platform_clean",
+      "slick": false,
+      "label": "ramp_deck"
+    },
+    {
+      "id": 10,
+      "kind": "ramp",
+      "min": [
+        -768.0,
+        -1024.0,
+        0.0
+      ],
+      "max": [
+        -384.0,
+        -512.0,
+        128.0
+      ],
+      "climb_axis": "-x",
+      "material": "asphalt/slide_lane",
+      "slick": false,
+      "label": "downhill_ramp"
+    },
+    {
+      "id": 11,
+      "kind": "box",
+      "min": [
+        1536.0,
+        -256.0,
+        0.0
+      ],
+      "max": [
+        1792.0,
+        256.0,
+        16.0
+      ],
+      "material": "concrete/stair",
+      "slick": false,
+      "label": "step_16"
+    }
+  ],
+  "spawns": [
+    {
+      "classname": "info_player_deathmatch",
+      "origin": [
+        0,
+        0,
+        25
+      ],
+      "angle": 0
+    },
+    {
+      "classname": "info_player_start",
+      "origin": [
+        0,
+        0,
+        25
+      ],
+      "angle": 0
+    },
+    {
+      "classname": "team_CTF_redspawn",
+      "origin": [
+        0,
+        0,
+        25
+      ],
+      "angle": 0
+    },
+    {
+      "classname": "team_CTF_bluespawn",
+      "origin": [
+        0,
+        0,
+        25
+      ],
+      "angle": 0
+    }
+  ]
+}

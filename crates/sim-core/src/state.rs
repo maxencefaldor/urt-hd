@@ -17,6 +17,7 @@ pub enum MovementMode {
     Airborne,
     Powersliding,
     LedgeGrab,
+    Ladder,
 }
 
 /// Full deterministic player state (snapshot-serializable for netcode & rollback prediction).
@@ -42,6 +43,17 @@ pub struct PlayerState {
     pub is_exhausted: bool,
     pub stamina: f32,
     pub health: f32,
+    pub bleed_stacks: u8,
+    pub limp_ticks: u16,
+    pub landing_slow_ticks: u16,
+    pub weapon_speed_mult: f32,
+
+    // Ladder climbing state
+    pub ladder_normal: Vec3,
+    pub ladder_cooldown: u16,
+
+    // Footstep cadence accumulator (QU)
+    pub footstep_dist: f32,
 
     // UrT 3-chain wall-jump tracking
     pub wall_jumps_used: u8,
@@ -62,6 +74,7 @@ pub struct PlayerState {
     // Live movement telemetry (for HUD speedometer, jump distance & strafe coach)
     pub horizontal_speed: f32,
     pub peak_speed: f32,
+    pub takeoff_speed: f32,
     pub takeoff_pos: Vec3,
     pub tracking_jump: bool,
     pub last_jump_distance: f32,
@@ -89,6 +102,13 @@ impl PlayerState {
             is_exhausted: false,
             stamina: cfg.stamina_max,
             health: 100.0,
+            bleed_stacks: 0,
+            limp_ticks: 0,
+            landing_slow_ticks: 0,
+            weapon_speed_mult: 1.0,
+            ladder_normal: Vec3::ZERO,
+            ladder_cooldown: 0,
+            footstep_dist: 0.0,
             wall_jumps_used: 0,
             wall_jump_cooldown: 0,
             last_wall_normal: Vec3::ZERO,
@@ -101,6 +121,7 @@ impl PlayerState {
             ledge_forward: Vec3::ZERO,
             horizontal_speed: 0.0,
             peak_speed: 0.0,
+            takeoff_speed: 0.0,
             takeoff_pos: pos,
             tracking_jump: false,
             last_jump_distance: 0.0,

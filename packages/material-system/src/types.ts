@@ -9,9 +9,21 @@ export type SemanticMaterialId =
   | "brick/industrial"
   | "hazard/stripe"
   | "ice/slick_pad"
+  | "ladder/steel_rung"
+  | "sandstone/abbey_stone"
+  | "castle/ashlar_limestone"
+  | "castle/cobblestone"
+  | "castle/marble_tile"
+  | "castle/oak_timber"
+  | "castle/terracotta_roof"
+  | "castle/crimson_banner"
+  | "castle/stained_glass"
+  | "castle/water_basin"
+  | "castle/gold_relic"
+  | "castle/moss_stone"
   | (string & {});
 
-export type FootstepClass = "concrete" | "metal" | "wood" | "asphalt" | "brick" | "ice";
+export type FootstepClass = "concrete" | "metal" | "wood" | "asphalt" | "brick" | "ice" | "sandstone";
 
 export type QualityTier = "low" | "medium" | "high" | "ultra";
 
@@ -34,6 +46,8 @@ export interface MaterialLayerModifiers {
   macroVariation: number;
   /** Tangent-space normal map intensity (0..2). */
   normalStrength: number;
+  /** UrT Tactical Night/Low-Light Goggles green-cyan intensifier (0..1). */
+  tacGoggles: number;
 }
 
 export type ProceduralPattern =
@@ -46,7 +60,19 @@ export type ProceduralPattern =
   | "wood_crate"
   | "brick"
   | "hazard_stripe"
-  | "ice_slick";
+  | "ice_slick"
+  | "ladder_rung"
+  | "abbey_sandstone"
+  | "castle_ashlar"
+  | "castle_cobble"
+  | "castle_marble"
+  | "castle_oak"
+  | "castle_terracotta"
+  | "castle_banner"
+  | "castle_stained_glass"
+  | "castle_water"
+  | "castle_gold"
+  | "castle_moss_stone";
 
 export interface ProceduralPbrSpec {
   pattern: ProceduralPattern;
@@ -123,6 +149,18 @@ export const SURFACE_PHYSICS_CATALOG: Record<string, SurfacePhysicsMeta> = {
   "brick/industrial": { footstepClass: "brick", penetrationMultiplier: 0.4, decalType: "stone" },
   "hazard/stripe": { footstepClass: "metal", penetrationMultiplier: 0.55, decalType: "metal" },
   "ice/slick_pad": { footstepClass: "ice", penetrationMultiplier: 0.65, decalType: "ice" },
+  "ladder/steel_rung": { footstepClass: "metal", penetrationMultiplier: 0.78, decalType: "metal" },
+  "sandstone/abbey_stone": { footstepClass: "sandstone", penetrationMultiplier: 0.3, decalType: "stone" },
+  "castle/ashlar_limestone": { footstepClass: "sandstone", penetrationMultiplier: 0.24, decalType: "stone" },
+  "castle/cobblestone": { footstepClass: "concrete", penetrationMultiplier: 0.28, decalType: "stone" },
+  "castle/marble_tile": { footstepClass: "concrete", penetrationMultiplier: 0.3, decalType: "stone" },
+  "castle/oak_timber": { footstepClass: "wood", penetrationMultiplier: 0.72, decalType: "wood" },
+  "castle/terracotta_roof": { footstepClass: "brick", penetrationMultiplier: 0.48, decalType: "stone" },
+  "castle/crimson_banner": { footstepClass: "wood", penetrationMultiplier: 0.95, decalType: "wood" },
+  "castle/stained_glass": { footstepClass: "ice", penetrationMultiplier: 0.88, decalType: "ice" },
+  "castle/water_basin": { footstepClass: "ice", penetrationMultiplier: 0.95, decalType: "ice" },
+  "castle/gold_relic": { footstepClass: "metal", penetrationMultiplier: 0.4, decalType: "metal" },
+  "castle/moss_stone": { footstepClass: "sandstone", penetrationMultiplier: 0.26, decalType: "stone" },
 };
 
 export function getSurfacePhysicsMeta(materialId: string): SurfacePhysicsMeta {

@@ -10,7 +10,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@urt-hd/audio-engine": "workspace:*",
     "@urt-hd/material-system": "workspace:*",
+    "@urt-hd/net-client": "workspace:*",
     "@urt-hd/renderer": "workspace:*",
     "solid-js": "^1.9.21",
     "three": "^0.188.0"

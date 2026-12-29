@@ -1,3 +1,7 @@
+export {
+  Ktx2ExternalTextureLoader,
+  type Ktx2LoaderOptions,
+} from "./ktx2Loader.js";
 export { BUILTIN_TEXTURE_PACKS } from "./packs.js";
 export { generateProceduralPbrSet, type GeneratedPbrTextureSet } from "./proceduralPbr.js";
 export {

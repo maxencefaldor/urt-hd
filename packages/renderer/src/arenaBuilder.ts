@@ -23,11 +23,139 @@ export interface ArenaBrushDto {
   label?: string | null;
 }
 
+export type ArenaPointLightKind = "brazier" | "crystal" | "skylight";
+
+export interface ArenaPointLightDto {
+  /** World position in Quake Units (Z-up, converted via simToRenderPos: 32 QU = 1.0 m). */
+  pos: SimVec3;
+  /** Hex CSS color for the point light and glowing core (e.g. "#ff9438"). */
+  color: string;
+  /** Three.js PointLight intensity (e.g. 6..24 for braziers, 4..14 for crystals, 12..30 for skylights). */
+  intensity: number;
+  /** Light attenuation radius in meters (e.g. 10..28 m; 1 m = 32 QU). */
+  distance: number;
+  /** Enable organic flickering / crystal pulse (defaults to true for braziers & crystals, false for skylights). */
+  flicker?: boolean;
+  /** Architectural fixture style: wrought-iron fire brazier, arcane crystal sconce, or vaulted skylight fill. */
+  kind?: ArenaPointLightKind;
+}
+
+export type ArenaLandmarkKind = "plaque" | "relic" | "banner";
+
+export interface ArenaLandmarkDto {
+  /** World position in Quake Units (Z-up, converted via simToRenderPos: 32 QU = 1.0 m). */
+  pos: SimVec3;
+  /** Primary engraved or heraldic title (e.g. "THE ROYAL VAULT"). */
+  title: string;
+  /** Secondary inscription or callout subtitle. */
+  subtitle: string;
+  /** Optional hex CSS accent color for filigree, border, or visor glow (defaults to royal gold "#e8bc48"). */
+  accent?: string;
+  /** Optional Three.js Y-axis facing rotation in radians (0 = +Z, PI/2 = +X; default 0). */
+  yaw?: number;
+  /** Prop style: cast-bronze inscription plaque, rotating golden Royal UrT Relic pedestal, or hanging heraldic banner. */
+  kind?: ArenaLandmarkKind;
+}
+
 export interface ArenaDefinitionDto {
   name: string;
   spawn_pos: SimVec3;
   spawn_yaw: number;
   brushes: ArenaBrushDto[];
+  /** Optional architectural point lights (flickering castle braziers, crystals, vaulted skylights). */
+  lights?: ArenaPointLightDto[];
+  /** Optional diegetic castle landmarks (bronze plaques, rotating golden UrT Relic, heraldic banners). */
+  landmarks?: ArenaLandmarkDto[];
+}
+
+/** Axis-aligned bounding box in Quake III Z-up coordinates (`sim_core::Aabb`). */
+export interface BspAabbDto {
+  min: SimVec3;
+  max: SimVec3;
+}
+
+/**
+ * Batched static render geometry emitted by `crates/bsp-loader` (`BspMaterialMesh`).
+ * Positions and normals are pre-transformed to Three.js Y-up meters with CCW front-facing indices.
+ */
+export interface BspMaterialMeshDto {
+  semantic_material_id: string;
+  shader_name: string;
+  positions: number[] | Float32Array;
+  normals: number[] | Float32Array;
+  uvs: number[] | Float32Array;
+  indices: number[] | Uint32Array;
+}
+
+/** Extracted player spawn point emitted by `crates/bsp-loader` (`BspSpawnPoint`). */
+export interface BspSpawnPointDto {
+  classname: string;
+  pos: SimVec3;
+  yaw: number;
+}
+
+/** Extracted `trigger_teleport` volume paired with its destination (`BspTeleporter`). */
+export interface BspTeleporterDto {
+  /** Destination target name serialized by `crates/bsp-loader` (`BspTeleporter.target`). */
+  target?: string;
+  /** Optional alias supported for hand-crafted or legacy DTO callers. */
+  target_name?: string;
+  model_index?: number;
+  bounds: BspAabbDto;
+  dest_pos: SimVec3;
+  dest_yaw: number;
+}
+
+/** Extracted `trigger_hurt` volume emitted by `crates/bsp-loader` (`BspTriggerHurt`). */
+export interface BspTriggerHurtDto {
+  model_index?: number;
+  bounds: BspAabbDto;
+  damage: number;
+}
+
+/** Diagnostic summary emitted alongside `LoadedBspMap` (`BspLoadStats`). */
+export interface BspLoadStatsDto {
+  entity_count: number;
+  shader_count: number;
+  plane_count: number;
+  submodel_count: number;
+  world_raw_brushes: number;
+  collision_brushes: number;
+  discarded_brushes: number;
+  faces_total: number;
+  polygon_faces: number;
+  patch_faces: number;
+  mesh_faces: number;
+  skipped_utility_faces: number;
+  render_mesh_batches: number;
+  total_vertices: number;
+  total_triangles: number;
+  lightmap_count: number;
+  spawn_count: number;
+  teleporter_count: number;
+  hurt_trigger_count: number;
+}
+
+/**
+ * High-level compiled IBSP v46 map DTO matching `crates/bsp-loader`'s `LoadedBspMap`
+ * JSON/WASM schema for 1:1 WebGPU PBR rendering.
+ */
+export interface LoadedBspMapDto {
+  map_name: string;
+  spawn_pos: SimVec3;
+  spawn_yaw: number;
+  spawns?: BspSpawnPointDto[];
+  collision_brushes?: ArenaBrushDto[];
+  render_meshes: BspMaterialMeshDto[];
+  teleporters?: BspTeleporterDto[];
+  hurt_triggers?: BspTriggerHurtDto[];
+  worldspawn?: Record<string, string>;
+  stats?: BspLoadStatsDto;
+}
+
+export interface BuildBspArenaOptions {
+  /** Render subtle translucent glowing cyan portal frames/pads for walk-in teleporters (default: true). */
+  showTeleporters?: boolean;
 }
 
 /**
@@ -155,8 +283,51 @@ function createWorldUvRampGeometry(
     addTri(a, c, d);
   };
 
-  // Default & "+x" ramp climbs toward +X (high end at x1, low end at x0)
-  if (climbAxis === "+x" || climbAxis !== "-x") {
+  // Support +x, -x, +y (render -Z), and -y (render +Z) ramps
+  if (climbAxis === "-x") {
+    // "-x" climbs toward -X (high end at x0)
+    const p000: [number, number, number] = [x0, y0, z0];
+    const p001: [number, number, number] = [x0, y0, z1];
+    const p010: [number, number, number] = [x0, y1, z0];
+    const p011: [number, number, number] = [x0, y1, z1];
+    const p100: [number, number, number] = [x1, y0, z0];
+    const p101: [number, number, number] = [x1, y0, z1];
+
+    addQuad(p011, p101, p100, p010);
+    addQuad(p000, p001, p011, p010);
+    addQuad(p000, p100, p101, p001);
+    addTri(p001, p101, p011);
+    addTri(p000, p010, p100);
+  } else if (climbAxis === "+y") {
+    // "+y" in sim space climbs toward render -Z (high end at z0)
+    const p000: [number, number, number] = [x0, y0, z0];
+    const p100: [number, number, number] = [x1, y0, z0];
+    const p010: [number, number, number] = [x0, y1, z0];
+    const p110: [number, number, number] = [x1, y1, z0];
+    const p001: [number, number, number] = [x0, y0, z1];
+    const p101: [number, number, number] = [x1, y0, z1];
+
+    addQuad(p001, p101, p110, p010); // slope
+    addQuad(p100, p000, p010, p110); // high back (-Z)
+    addQuad(p000, p100, p101, p001); // bottom
+    addTri(p101, p100, p110); // +X tri
+    addTri(p000, p001, p010); // -X tri
+  } else if (climbAxis === "-y") {
+    // "-y" in sim space climbs toward render +Z (high end at z1)
+    const p000: [number, number, number] = [x0, y0, z0];
+    const p100: [number, number, number] = [x1, y0, z0];
+    const p001: [number, number, number] = [x0, y0, z1];
+    const p101: [number, number, number] = [x1, y0, z1];
+    const p011: [number, number, number] = [x0, y1, z1];
+    const p111: [number, number, number] = [x1, y1, z1];
+
+    addQuad(p100, p000, p011, p111); // slope
+    addQuad(p001, p101, p111, p011); // high back (+Z)
+    addQuad(p000, p100, p101, p001); // bottom
+    addTri(p101, p100, p111); // +X tri
+    addTri(p000, p001, p011); // -X tri
+  } else {
+    // Default & "+x" ramp climbs toward +X (high end at x1, low end at x0)
     const p000: [number, number, number] = [x0, y0, z0];
     const p001: [number, number, number] = [x0, y0, z1];
     const p100: [number, number, number] = [x1, y0, z0];
@@ -174,20 +345,6 @@ function createWorldUvRampGeometry(
     addTri(p001, p101, p111);
     // North triangle (-Z)
     addTri(p000, p110, p100);
-  } else {
-    // "-x" climbs toward -X (high end at x0)
-    const p000: [number, number, number] = [x0, y0, z0];
-    const p001: [number, number, number] = [x0, y0, z1];
-    const p010: [number, number, number] = [x0, y1, z0];
-    const p011: [number, number, number] = [x0, y1, z1];
-    const p100: [number, number, number] = [x1, y0, z0];
-    const p101: [number, number, number] = [x1, y0, z1];
-
-    addQuad(p011, p101, p100, p010);
-    addQuad(p000, p001, p011, p010);
-    addQuad(p000, p100, p101, p001);
-    addTri(p001, p101, p011);
-    addTri(p000, p010, p100);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -247,7 +404,946 @@ function createZoneSign(
 
 export interface BuiltArenaScene {
   group: THREE.Group;
+  /** World-space bounding box of rendered arena geometry (Three.js Y-up meters). */
+  bounds?: THREE.Box3;
+  /** Optional portal marker group for BSP maps with teleporters (toggleable via `.visible`). */
+  teleporterGroup?: THREE.Group;
+  /** Optional per-frame animation callback (flickering braziers, rotating golden relic, swaying banners). */
+  update?: (elapsedSec: number) => void;
   dispose: () => void;
+}
+
+interface AnimatedBrazierEntry {
+  light: THREE.PointLight;
+  baseIntensity: number;
+  baseColor: THREE.Color;
+  outerFlame: THREE.Mesh;
+  innerFlame: THREE.Mesh;
+  emberBedMat: THREE.MeshStandardMaterial;
+  sparks: THREE.Mesh[];
+  sparkBaseY: number;
+  phase: number;
+  flicker: boolean;
+}
+
+interface AnimatedCrystalEntry {
+  light: THREE.PointLight;
+  baseIntensity: number;
+  cluster: THREE.Group;
+  baseY: number;
+  phase: number;
+  flicker: boolean;
+}
+
+interface AnimatedSkylightEntry {
+  light: THREE.PointLight;
+  baseIntensity: number;
+  beamMat?: THREE.MeshBasicMaterial;
+  phase: number;
+  flicker: boolean;
+}
+
+interface AnimatedRelicEntry {
+  relicPivot: THREE.Group;
+  haloRing: THREE.Mesh;
+  light: THREE.PointLight;
+  baseY: number;
+  phase: number;
+}
+
+interface AnimatedBannerEntry {
+  clothPivot: THREE.Group;
+  phase: number;
+}
+
+/** Creates an engraved medieval cast-bronze inscription canvas texture (headless-safe). */
+function createBronzePlaqueTexture(
+  title: string,
+  subtitle: string,
+  accentHex: string,
+): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 768;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  // Dark weathered bronze patina gradient
+  const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  grad.addColorStop(0, "#241c14");
+  grad.addColorStop(0.5, "#19130e");
+  grad.addColorStop(1, "#292017");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Double engraved gold filigree frame
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(16, 16, canvas.width - 32, canvas.height - 32);
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.7;
+  ctx.strokeRect(28, 28, canvas.width - 56, canvas.height - 56);
+  ctx.globalAlpha = 1.0;
+
+  // Ornamental corner diamonds
+  ctx.fillStyle = accentHex;
+  const corners: [number, number][] = [
+    [36, 36],
+    [canvas.width - 36, 36],
+    [36, canvas.height - 36],
+    [canvas.width - 36, canvas.height - 36],
+  ];
+  for (const [cx, cy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 8);
+    ctx.lineTo(cx + 8, cy);
+    ctx.lineTo(cx, cy + 8);
+    ctx.lineTo(cx - 8, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Engraved royal title
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#f7e3b5";
+  ctx.font = '700 50px Georgia, "Times New Roman", serif';
+  ctx.fillText(title, canvas.width * 0.5, 102, canvas.width - 110);
+
+  // Ornamental divider with center diamond
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(140, 144);
+  ctx.lineTo(canvas.width - 140, 144);
+  ctx.stroke();
+
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(canvas.width * 0.5, 136);
+  ctx.lineTo(canvas.width * 0.5 + 8, 144);
+  ctx.lineTo(canvas.width * 0.5, 152);
+  ctx.lineTo(canvas.width * 0.5 - 8, 144);
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtitle inscription
+  ctx.fillStyle = "#cbb790";
+  ctx.font = '600 26px Georgia, "Times New Roman", serif';
+  ctx.fillText(subtitle, canvas.width * 0.5, 188, canvas.width - 120);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Creates a royal medieval heraldic hanging banner canvas texture (headless-safe). */
+function createHeraldicBannerTexture(
+  title: string,
+  subtitle: string,
+  accentHex: string,
+): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 768;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  // Deep royal crimson velvet field
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, "#7c141f");
+  grad.addColorStop(0.55, "#5e0e17");
+  grad.addColorStop(1, "#3f080f");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle vertical cloth drapery shading
+  for (let i = 0; i < 6; i++) {
+    const x = (i / 6) * canvas.width;
+    ctx.fillStyle = i % 2 === 0 ? "rgba(255,220,180,0.04)" : "rgba(0,0,0,0.08)";
+    ctx.fillRect(x, 0, canvas.width / 6, canvas.height);
+  }
+
+  // Ornate golden embroidery side & bottom borders
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 14;
+  ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+  ctx.lineWidth = 4;
+  ctx.strokeRect(46, 46, canvas.width - 92, canvas.height - 92);
+
+  // Royal crown crest emblem at top center
+  const cx = canvas.width * 0.5;
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(cx - 64, 196);
+  ctx.lineTo(cx - 76, 128);
+  ctx.lineTo(cx - 28, 162);
+  ctx.lineTo(cx, 108);
+  ctx.lineTo(cx + 28, 162);
+  ctx.lineTo(cx + 76, 128);
+  ctx.lineTo(cx + 64, 196);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillRect(cx - 68, 204, 136, 14);
+
+  // Heraldic zone title & subtitle
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fcf1d2";
+  ctx.font = '700 48px Georgia, "Times New Roman", serif';
+  const words = title.split(" ");
+  if (words.length >= 2 && title.length > 13) {
+    const mid = Math.ceil(words.length / 2);
+    ctx.fillText(words.slice(0, mid).join(" "), cx, 326, canvas.width - 120);
+    ctx.fillText(words.slice(mid).join(" "), cx, 388, canvas.width - 120);
+  } else {
+    ctx.fillText(title, cx, 356, canvas.width - 120);
+  }
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(108, 444);
+  ctx.lineTo(canvas.width - 108, 444);
+  ctx.stroke();
+
+  ctx.fillStyle = "#e6cfa0";
+  ctx.font = '600 28px Georgia, "Times New Roman", serif';
+  ctx.fillText(subtitle, cx, 504, canvas.width - 120);
+
+  // Lower heraldic chevron accent
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(96, 610);
+  ctx.lineTo(cx, 682);
+  ctx.lineTo(canvas.width - 96, 610);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/**
+ * Builds optional castle point lights (wrought-iron fire braziers, vault crystals, skylights)
+ * and landmarks (cast-bronze plaques, floating golden Royal UrT Relic, hanging heraldic banners),
+ * returning a per-frame `update(elapsedSec)` callback for flickering flames and rotating relics.
+ */
+function buildArenaLightsAndLandmarks(
+  arena: ArenaDefinitionDto,
+  registry: MaterialRegistry,
+  group: THREE.Group,
+  geometries: THREE.BufferGeometry[],
+  materials: THREE.Material[],
+  textures: THREE.Texture[],
+): ((elapsedSec: number) => void) | undefined {
+  const animatedBraziers: AnimatedBrazierEntry[] = [];
+  const animatedCrystals: AnimatedCrystalEntry[] = [];
+  const animatedSkylights: AnimatedSkylightEntry[] = [];
+  const animatedRelics: AnimatedRelicEntry[] = [];
+  const animatedBanners: AnimatedBannerEntry[] = [];
+
+  const lights = arena.lights ?? [];
+  if (lights.length > 0) {
+    const lightsGroup = new THREE.Group();
+    lightsGroup.name = "arena_lights";
+
+    // Shared sculptural wrought-iron brazier geometries (reused cleanly across all torches)
+    let brazierBowlGeo: THREE.CylinderGeometry | null = null;
+    let brazierRimGeo: THREE.TorusGeometry | null = null;
+    let brazierStemGeo: THREE.CylinderGeometry | null = null;
+    let brazierRibGeo: THREE.BoxGeometry | null = null;
+    let brazierEmberGeo: THREE.SphereGeometry | null = null;
+    let brazierOuterFlameGeo: THREE.ConeGeometry | null = null;
+    let brazierInnerFlameGeo: THREE.ConeGeometry | null = null;
+    let brazierSparkGeo: THREE.BoxGeometry | null = null;
+    let wroughtIronMat: THREE.MeshStandardMaterial | null = null;
+    let stoneCollarMat: THREE.MeshStandardMaterial | null = null;
+
+    // Shared crystal geometries
+    let crystalCoreGeo: THREE.OctahedronGeometry | null = null;
+    let crystalBaseGeo: THREE.CylinderGeometry | null = null;
+
+    // Shared skylight shaft cone geometry
+    let skylightBeamGeo: THREE.ConeGeometry | null = null;
+
+    for (let i = 0; i < lights.length; i++) {
+      const def = lights[i];
+      if (!def) continue;
+      const kind: ArenaPointLightKind = def.kind ?? "brazier";
+      const worldPos = simToRenderPos(def.pos.x, def.pos.y, def.pos.z);
+      const lightColor = new THREE.Color(def.color || "#ff9a3d");
+      const phase = i * 2.39996 + def.pos.x * 0.013 + def.pos.y * 0.019;
+
+      if (kind === "brazier") {
+        if (!brazierBowlGeo) {
+          brazierBowlGeo = new THREE.CylinderGeometry(0.28, 0.14, 0.22, 8);
+          brazierRimGeo = new THREE.TorusGeometry(0.275, 0.028, 6, 12);
+          brazierStemGeo = new THREE.CylinderGeometry(0.11, 0.035, 0.36, 8);
+          brazierRibGeo = new THREE.BoxGeometry(0.036, 0.24, 0.036);
+          brazierEmberGeo = new THREE.SphereGeometry(0.21, 10, 6);
+          brazierOuterFlameGeo = new THREE.ConeGeometry(0.15, 0.44, 7);
+          brazierInnerFlameGeo = new THREE.ConeGeometry(0.082, 0.27, 6);
+          brazierSparkGeo = new THREE.BoxGeometry(0.026, 0.026, 0.026);
+          geometries.push(
+            brazierBowlGeo,
+            brazierRimGeo,
+            brazierStemGeo,
+            brazierRibGeo,
+            brazierEmberGeo,
+            brazierOuterFlameGeo,
+            brazierInnerFlameGeo,
+            brazierSparkGeo,
+          );
+        }
+        if (!wroughtIronMat) {
+          wroughtIronMat = new THREE.MeshStandardMaterial({
+            color: "#22252b",
+            metalness: 0.86,
+            roughness: 0.44,
+          });
+          stoneCollarMat = new THREE.MeshStandardMaterial({
+            color: "#5c5348",
+            metalness: 0.15,
+            roughness: 0.78,
+          });
+          materials.push(wroughtIronMat, stoneCollarMat);
+        }
+
+        const fixture = new THREE.Group();
+        fixture.name = `castle_brazier_${i}`;
+        fixture.position.copy(worldPos);
+
+        // Tapered wrought-iron finial / bracket stem
+        const stem = new THREE.Mesh(brazierStemGeo!, wroughtIronMat);
+        stem.position.y = -0.26;
+        fixture.add(stem);
+
+        // Sculpted octagonal brazier fire bowl + heavy iron rim
+        const bowl = new THREE.Mesh(brazierBowlGeo, stoneCollarMat!);
+        bowl.position.y = -0.02;
+        fixture.add(bowl);
+
+        const rim = new THREE.Mesh(brazierRimGeo!, wroughtIronMat);
+        rim.rotation.x = Math.PI / 2;
+        rim.position.y = 0.09;
+        fixture.add(rim);
+
+        // 4 vertical forged iron ribs around the bowl
+        for (let r = 0; r < 4; r++) {
+          const ang = (r * Math.PI) / 2 + Math.PI / 4;
+          const rib = new THREE.Mesh(brazierRibGeo!, wroughtIronMat);
+          rib.position.set(Math.cos(ang) * 0.22, -0.02, Math.sin(ang) * 0.22);
+          rib.rotation.y = -ang;
+          fixture.add(rib);
+        }
+
+        // Glowing hot coal/ember bed inside the brazier
+        const emberBedMat = new THREE.MeshStandardMaterial({
+          color: "#3d1406",
+          emissive: lightColor.clone(),
+          emissiveIntensity: 2.3,
+          roughness: 0.85,
+          metalness: 0.05,
+        });
+        materials.push(emberBedMat);
+        const emberBed = new THREE.Mesh(brazierEmberGeo!, emberBedMat);
+        emberBed.scale.set(1, 0.34, 1);
+        emberBed.position.y = 0.08;
+        fixture.add(emberBed);
+
+        // Stylized multi-layered animated flame core
+        const outerFlameMat = new THREE.MeshBasicMaterial({
+          color: lightColor.clone().lerp(new THREE.Color("#ff8a1f"), 0.35),
+          transparent: true,
+          opacity: 0.84,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const innerFlameMat = new THREE.MeshBasicMaterial({
+          color: "#fff5cf",
+          transparent: true,
+          opacity: 0.94,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        materials.push(outerFlameMat, innerFlameMat);
+
+        const outerFlame = new THREE.Mesh(brazierOuterFlameGeo!, outerFlameMat);
+        outerFlame.position.y = 0.28;
+        fixture.add(outerFlame);
+
+        const innerFlame = new THREE.Mesh(brazierInnerFlameGeo!, innerFlameMat);
+        innerFlame.position.y = 0.21;
+        fixture.add(innerFlame);
+
+        // Rising floating ember sparks
+        const sparks: THREE.Mesh[] = [];
+        for (let s = 0; s < 2; s++) {
+          const spark = new THREE.Mesh(brazierSparkGeo!, innerFlameMat);
+          spark.position.set(0, 0.34 + s * 0.22, 0);
+          fixture.add(spark);
+          sparks.push(spark);
+        }
+
+        // Warm flickering PointLight (castShadow=false to stay locked at 120+ FPS on WebGPU)
+        const pt = new THREE.PointLight(
+          lightColor,
+          def.intensity,
+          Math.max(1, def.distance),
+          1.5,
+        );
+        pt.castShadow = false;
+        pt.position.set(0, 0.36, 0);
+        fixture.add(pt);
+
+        lightsGroup.add(fixture);
+        animatedBraziers.push({
+          light: pt,
+          baseIntensity: def.intensity,
+          baseColor: lightColor.clone(),
+          outerFlame,
+          innerFlame,
+          emberBedMat,
+          sparks,
+          sparkBaseY: 0.22,
+          phase,
+          flicker: def.flicker ?? true,
+        });
+      } else if (kind === "crystal") {
+        if (!crystalCoreGeo) {
+          crystalCoreGeo = new THREE.OctahedronGeometry(0.22, 0);
+          crystalBaseGeo = new THREE.CylinderGeometry(0.15, 0.19, 0.14, 6);
+          geometries.push(crystalCoreGeo, crystalBaseGeo);
+        }
+        if (!wroughtIronMat) {
+          wroughtIronMat = new THREE.MeshStandardMaterial({
+            color: "#22252b",
+            metalness: 0.86,
+            roughness: 0.44,
+          });
+          materials.push(wroughtIronMat);
+        }
+
+        const fixture = new THREE.Group();
+        fixture.name = `castle_crystal_${i}`;
+        fixture.position.copy(worldPos);
+
+        const collar = new THREE.Mesh(crystalBaseGeo!, wroughtIronMat);
+        collar.position.y = -0.22;
+        fixture.add(collar);
+
+        const crystalMat = new THREE.MeshStandardMaterial({
+          color: lightColor,
+          emissive: lightColor.clone(),
+          emissiveIntensity: 1.9,
+          roughness: 0.12,
+          metalness: 0.16,
+          transparent: true,
+          opacity: 0.9,
+        });
+        materials.push(crystalMat);
+
+        const cluster = new THREE.Group();
+        cluster.position.y = 0.06;
+
+        const mainShard = new THREE.Mesh(crystalCoreGeo, crystalMat);
+        mainShard.scale.set(0.65, 1.55, 0.65);
+        cluster.add(mainShard);
+
+        const shardL = new THREE.Mesh(crystalCoreGeo, crystalMat);
+        shardL.scale.set(0.36, 0.9, 0.36);
+        shardL.position.set(-0.13, -0.08, 0.06);
+        shardL.rotation.set(0.25, 0.4, 0.38);
+        cluster.add(shardL);
+
+        const shardR = new THREE.Mesh(crystalCoreGeo, crystalMat);
+        shardR.scale.set(0.34, 0.82, 0.34);
+        shardR.position.set(0.12, -0.1, -0.05);
+        shardR.rotation.set(-0.22, -0.35, -0.4);
+        cluster.add(shardR);
+
+        fixture.add(cluster);
+
+        const pt = new THREE.PointLight(
+          lightColor,
+          def.intensity,
+          Math.max(1, def.distance),
+          1.5,
+        );
+        pt.castShadow = false;
+        pt.position.set(0, 0.16, 0);
+        fixture.add(pt);
+
+        lightsGroup.add(fixture);
+        animatedCrystals.push({
+          light: pt,
+          baseIntensity: def.intensity,
+          cluster,
+          baseY: 0.06,
+          phase,
+          flicker: def.flicker ?? true,
+        });
+      } else {
+        // "skylight" — soft vaulted ceiling / oculus architectural sun-bounce fill + subtle sunbeam cone
+        if (!skylightBeamGeo) {
+          skylightBeamGeo = new THREE.ConeGeometry(1.45, 4.2, 12, 1, true);
+          geometries.push(skylightBeamGeo);
+        }
+
+        const fixture = new THREE.Group();
+        fixture.name = `castle_skylight_${i}`;
+        fixture.position.copy(worldPos);
+
+        const pt = new THREE.PointLight(
+          lightColor,
+          def.intensity,
+          Math.max(2, def.distance),
+          1.35,
+        );
+        pt.castShadow = false;
+        fixture.add(pt);
+
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: lightColor,
+          transparent: true,
+          opacity: 0.045,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        materials.push(beamMat);
+
+        const beam = new THREE.Mesh(skylightBeamGeo, beamMat);
+        beam.position.y = -2.1;
+        fixture.add(beam);
+
+        lightsGroup.add(fixture);
+        animatedSkylights.push({
+          light: pt,
+          baseIntensity: def.intensity,
+          beamMat,
+          phase,
+          flicker: def.flicker ?? false,
+        });
+      }
+    }
+
+    group.add(lightsGroup);
+  }
+
+  const landmarks = arena.landmarks ?? [];
+  if (landmarks.length > 0) {
+    const landmarksGroup = new THREE.Group();
+    landmarksGroup.name = "arena_landmarks";
+
+    let bronzeFrameMat: THREE.MeshStandardMaterial | null = null;
+    let darkIronMat: THREE.MeshStandardMaterial | null = null;
+
+    const getBronzeMat = () => {
+      if (!bronzeFrameMat) {
+        bronzeFrameMat = new THREE.MeshStandardMaterial({
+          color: "#8a6b3e",
+          metalness: 0.82,
+          roughness: 0.34,
+        });
+        materials.push(bronzeFrameMat);
+      }
+      return bronzeFrameMat;
+    };
+
+    const getIronMat = () => {
+      if (!darkIronMat) {
+        darkIronMat = new THREE.MeshStandardMaterial({
+          color: "#23262c",
+          metalness: 0.86,
+          roughness: 0.42,
+        });
+        materials.push(darkIronMat);
+      }
+      return darkIronMat;
+    };
+
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i];
+      if (!lm) continue;
+      const kind: ArenaLandmarkKind = lm.kind ?? "plaque";
+      const worldPos = simToRenderPos(lm.pos.x, lm.pos.y, lm.pos.z);
+      const accent = lm.accent ?? "#e8bc48";
+      const yaw = lm.yaw ?? 0;
+      const phase = i * 1.91 + lm.pos.x * 0.011;
+
+      if (kind === "plaque") {
+        const plaqueGroup = new THREE.Group();
+        plaqueGroup.name = `castle_plaque_${i}`;
+        plaqueGroup.position.copy(worldPos);
+        plaqueGroup.rotation.y = yaw;
+
+        // Cast-bronze beveled mounting frame
+        const frameGeo = new THREE.BoxGeometry(2.38, 0.92, 0.08);
+        const studGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.1, 8);
+        const faceGeo = new THREE.PlaneGeometry(2.24, 0.78);
+        geometries.push(frameGeo, studGeo, faceGeo);
+
+        const frameMesh = new THREE.Mesh(frameGeo, getBronzeMat());
+        frameMesh.castShadow = true;
+        frameMesh.receiveShadow = true;
+        plaqueGroup.add(frameMesh);
+
+        // 4 bronze corner rivets
+        const studOffsets: [number, number][] = [
+          [-1.08, 0.36],
+          [1.08, 0.36],
+          [-1.08, -0.36],
+          [1.08, -0.36],
+        ];
+        for (const [sx, sy] of studOffsets) {
+          const stud = new THREE.Mesh(studGeo, getBronzeMat());
+          stud.rotation.x = Math.PI / 2;
+          stud.position.set(sx, sy, 0.01);
+          plaqueGroup.add(stud);
+        }
+
+        const plaqueTex = createBronzePlaqueTexture(lm.title, lm.subtitle, accent);
+        if (plaqueTex) textures.push(plaqueTex);
+        const faceMat = new THREE.MeshStandardMaterial({
+          color: plaqueTex ? "#ffffff" : "#261d14",
+          ...(plaqueTex ? { map: plaqueTex, emissiveMap: plaqueTex } : {}),
+          emissive: new THREE.Color("#695229"),
+          emissiveIntensity: 0.3,
+          metalness: 0.35,
+          roughness: 0.44,
+        });
+        materials.push(faceMat);
+
+        const faceFront = new THREE.Mesh(faceGeo, faceMat);
+        faceFront.position.z = 0.044;
+        plaqueGroup.add(faceFront);
+
+        landmarksGroup.add(plaqueGroup);
+      } else if (kind === "relic") {
+        // Secret Vault Easter Egg: Royal Marble & Bronze Pedestal + Hovering Rotating
+        // Golden UrT Relic Crown / Tactical Knight Helmet!
+        const relicRoot = new THREE.Group();
+        relicRoot.name = `castle_relic_${i}`;
+        relicRoot.position.copy(worldPos);
+        relicRoot.rotation.y = yaw;
+
+        // 1. Stepped octagonal royal pedestal (bound to live castle PBR materials!)
+        const plinthGeo = new THREE.CylinderGeometry(0.76, 0.88, 0.22, 8);
+        const shaftGeo = new THREE.CylinderGeometry(0.46, 0.56, 0.88, 8);
+        const capGeo = new THREE.CylinderGeometry(0.62, 0.48, 0.14, 8);
+        const trimTorusGeo = new THREE.TorusGeometry(0.56, 0.028, 8, 16);
+        geometries.push(plinthGeo, shaftGeo, capGeo, trimTorusGeo);
+
+        const plinth = new THREE.Mesh(plinthGeo);
+        plinth.position.y = 0.11;
+        plinth.castShadow = true;
+        plinth.receiveShadow = true;
+        registry.bindMesh(plinth, "castle/marble_tile");
+        relicRoot.add(plinth);
+
+        const shaft = new THREE.Mesh(shaftGeo);
+        shaft.position.y = 0.66;
+        shaft.castShadow = true;
+        shaft.receiveShadow = true;
+        registry.bindMesh(shaft, "castle/ashlar_limestone");
+        relicRoot.add(shaft);
+
+        const cap = new THREE.Mesh(capGeo, getBronzeMat());
+        cap.position.y = 1.17;
+        cap.castShadow = true;
+        cap.receiveShadow = true;
+        relicRoot.add(cap);
+
+        const capTrim = new THREE.Mesh(trimTorusGeo);
+        capTrim.rotation.x = Math.PI / 2;
+        capTrim.position.y = 1.24;
+        registry.bindMesh(capTrim, "castle/gold_relic");
+        relicRoot.add(capTrim);
+
+        // Engraved miniature bronze plaque mounted on front of pedestal
+        const plateGeo = new THREE.PlaneGeometry(0.86, 0.3);
+        geometries.push(plateGeo);
+        const plateTex = createBronzePlaqueTexture(lm.title, lm.subtitle, accent);
+        if (plateTex) textures.push(plateTex);
+        const plateMat = new THREE.MeshStandardMaterial({
+          color: plateTex ? "#ffffff" : "#261d14",
+          ...(plateTex ? { map: plateTex, emissiveMap: plateTex } : {}),
+          emissive: new THREE.Color("#735624"),
+          emissiveIntensity: 0.36,
+          metalness: 0.4,
+          roughness: 0.38,
+        });
+        materials.push(plateMat);
+        const plateMesh = new THREE.Mesh(plateGeo, plateMat);
+        plateMesh.position.set(0, 0.66, 0.53);
+        relicRoot.add(plateMesh);
+
+        // 2. Floating rotating Golden Royal UrT Relic Crown / Knight Helmet
+        const relicPivot = new THREE.Group();
+        const baseY = 1.66;
+        relicPivot.position.y = baseY;
+
+        const helmDomeGeo = new THREE.SphereGeometry(0.27, 16, 12);
+        const helmJawGeo = new THREE.CylinderGeometry(0.255, 0.215, 0.24, 10);
+        const visorGeo = new THREE.BoxGeometry(0.37, 0.072, 0.16);
+        const crownBandGeo = new THREE.TorusGeometry(0.265, 0.032, 8, 16);
+        const crownPointGeo = new THREE.ConeGeometry(0.048, 0.16, 4);
+        const jewelGeo = new THREE.OctahedronGeometry(0.032, 0);
+        const haloGeo = new THREE.TorusGeometry(0.5, 0.013, 8, 32);
+        geometries.push(
+          helmDomeGeo,
+          helmJawGeo,
+          visorGeo,
+          crownBandGeo,
+          crownPointGeo,
+          jewelGeo,
+          haloGeo,
+        );
+
+        const helmDome = new THREE.Mesh(helmDomeGeo);
+        helmDome.scale.set(0.95, 1.06, 1.05);
+        helmDome.position.y = 0.06;
+        helmDome.castShadow = true;
+        registry.bindMesh(helmDome, "castle/gold_relic");
+        relicPivot.add(helmDome);
+
+        const helmJaw = new THREE.Mesh(helmJawGeo);
+        helmJaw.position.y = -0.07;
+        helmJaw.castShadow = true;
+        registry.bindMesh(helmJaw, "castle/gold_relic");
+        relicPivot.add(helmJaw);
+
+        // Glowing tactical UrT knight visor slit
+        const visorMat = new THREE.MeshStandardMaterial({
+          color: "#111a24",
+          emissive: new THREE.Color(accent),
+          emissiveIntensity: 2.1,
+          roughness: 0.12,
+          metalness: 0.65,
+        });
+        const rubyMat = new THREE.MeshStandardMaterial({
+          color: "#c91c34",
+          emissive: "#6b0816",
+          emissiveIntensity: 0.9,
+          roughness: 0.12,
+          metalness: 0.2,
+        });
+        const sapphireMat = new THREE.MeshStandardMaterial({
+          color: "#1e6be8",
+          emissive: "#0c347a",
+          emissiveIntensity: 0.9,
+          roughness: 0.12,
+          metalness: 0.2,
+        });
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(accent),
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        materials.push(visorMat, rubyMat, sapphireMat, haloMat);
+
+        const visor = new THREE.Mesh(visorGeo, visorMat);
+        visor.position.set(0, 0.03, 0.2);
+        relicPivot.add(visor);
+
+        // Royal 8-point golden crown circlet + faceted jewels
+        const crownBand = new THREE.Mesh(crownBandGeo);
+        crownBand.rotation.x = Math.PI / 2;
+        crownBand.position.y = 0.23;
+        registry.bindMesh(crownBand, "castle/gold_relic");
+        relicPivot.add(crownBand);
+
+        for (let p = 0; p < 8; p++) {
+          const ang = (p / 8) * Math.PI * 2;
+          const ptMesh = new THREE.Mesh(crownPointGeo);
+          ptMesh.position.set(Math.cos(ang) * 0.255, 0.32, Math.sin(ang) * 0.255);
+          registry.bindMesh(ptMesh, "castle/gold_relic");
+          relicPivot.add(ptMesh);
+
+          const gem = new THREE.Mesh(jewelGeo, p % 2 === 0 ? rubyMat : sapphireMat);
+          gem.position.set(Math.cos(ang) * 0.29, 0.235, Math.sin(ang) * 0.29);
+          relicPivot.add(gem);
+        }
+
+        // Tilted orbiting golden halo ring around the relic
+        const haloRing = new THREE.Mesh(haloGeo, haloMat);
+        haloRing.position.y = baseY + 0.08;
+        haloRing.rotation.x = Math.PI * 0.38;
+        relicRoot.add(haloRing);
+
+        // Soft local golden accent light bathing the relic & vault alcove
+        const relicLight = new THREE.PointLight("#ffd06b", 6.5, 9.5, 1.5);
+        relicLight.castShadow = false;
+        relicLight.position.set(0, baseY + 0.22, 0);
+        relicRoot.add(relicLight);
+
+        relicRoot.add(relicPivot);
+        landmarksGroup.add(relicRoot);
+        animatedRelics.push({
+          relicPivot,
+          haloRing,
+          light: relicLight,
+          baseY,
+          phase,
+        });
+      } else {
+        // "banner" — Hanging medieval heraldic zone marker / royal standard
+        const bannerRoot = new THREE.Group();
+        bannerRoot.name = `castle_banner_${i}`;
+        bannerRoot.position.copy(worldPos);
+        bannerRoot.rotation.y = yaw;
+
+        const barGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.58, 8);
+        const finialGeo = new THREE.ConeGeometry(0.062, 0.16, 6);
+        const clothGeo = new THREE.PlaneGeometry(1.32, 2.15);
+        geometries.push(barGeo, finialGeo, clothGeo);
+
+        const bar = new THREE.Mesh(barGeo, getIronMat());
+        bar.rotation.z = Math.PI / 2;
+        bar.position.y = 1.08;
+        bannerRoot.add(bar);
+
+        const finL = new THREE.Mesh(finialGeo, getBronzeMat());
+        finL.rotation.z = Math.PI / 2;
+        finL.position.set(-0.86, 1.08, 0);
+        bannerRoot.add(finL);
+
+        const finR = new THREE.Mesh(finialGeo, getBronzeMat());
+        finR.rotation.z = -Math.PI / 2;
+        finR.position.set(0.86, 1.08, 0);
+        bannerRoot.add(finR);
+
+        // Hang cloth from top bar pivot so it sways naturally in courtyard breeze
+        const clothPivot = new THREE.Group();
+        clothPivot.position.y = 1.06;
+
+        const bannerTex = createHeraldicBannerTexture(lm.title, lm.subtitle, accent);
+        if (bannerTex) textures.push(bannerTex);
+        const clothMat = new THREE.MeshStandardMaterial({
+          color: bannerTex ? "#ffffff" : "#78141e",
+          ...(bannerTex ? { map: bannerTex } : {}),
+          roughness: 0.78,
+          metalness: 0.06,
+          side: THREE.DoubleSide,
+        });
+        materials.push(clothMat);
+
+        const cloth = new THREE.Mesh(clothGeo, clothMat);
+        cloth.position.y = -1.08;
+        cloth.castShadow = true;
+        cloth.receiveShadow = true;
+        clothPivot.add(cloth);
+
+        bannerRoot.add(clothPivot);
+        landmarksGroup.add(bannerRoot);
+        animatedBanners.push({ clothPivot, phase });
+      }
+    }
+
+    group.add(landmarksGroup);
+  }
+
+  const hasAnimations =
+    animatedBraziers.length > 0 ||
+    animatedCrystals.length > 0 ||
+    animatedSkylights.length > 0 ||
+    animatedRelics.length > 0 ||
+    animatedBanners.length > 0;
+
+  if (!hasAnimations) return undefined;
+
+  return (elapsedSec: number) => {
+    // 1. Organic flickering wrought-iron castle braziers & torches
+    for (let i = 0; i < animatedBraziers.length; i++) {
+      const b = animatedBraziers[i]!;
+      const t = elapsedSec;
+      const p = b.phase;
+      if (b.flicker) {
+        const wave =
+          Math.sin(t * 7.3 + p) * 0.45 +
+          Math.sin(t * 13.7 + p * 1.7) * 0.32 +
+          Math.sin(t * 23.1 + p * 2.9) * 0.23;
+        b.light.intensity = Math.max(0.2, b.baseIntensity * (0.88 + wave * 0.16));
+        b.emberBedMat.emissiveIntensity = 2.1 + wave * 0.55;
+        b.outerFlame.scale.set(0.94 - wave * 0.08, 0.9 + wave * 0.22, 0.94 - wave * 0.08);
+        b.outerFlame.rotation.z = Math.sin(t * 5.2 + p) * 0.08;
+        b.innerFlame.scale.set(0.92 + wave * 0.1, 0.88 + wave * 0.25, 0.92 + wave * 0.1);
+        b.innerFlame.rotation.z = Math.cos(t * 6.4 + p) * 0.07;
+      }
+      for (let s = 0; s < b.sparks.length; s++) {
+        const spark = b.sparks[s]!;
+        const cycle = (t * 0.95 + p * 0.37 + s * 0.5) % 1.0;
+        const rad = 0.05 + cycle * 0.08;
+        spark.position.set(
+          Math.cos(t * 4.2 + p + s * 3.1) * rad,
+          b.sparkBaseY + cycle * 0.56,
+          Math.sin(t * 3.8 + p + s * 2.7) * rad,
+        );
+        const sc = Math.max(0.05, Math.sin(cycle * Math.PI));
+        spark.scale.setScalar(sc);
+      }
+    }
+
+    // 2. Pulsing vaulted arcane crystals
+    for (let i = 0; i < animatedCrystals.length; i++) {
+      const c = animatedCrystals[i]!;
+      const t = elapsedSec;
+      c.cluster.rotation.y = t * 0.45 + c.phase;
+      c.cluster.position.y = c.baseY + Math.sin(t * 1.7 + c.phase) * 0.045;
+      if (c.flicker) {
+        c.light.intensity = c.baseIntensity * (0.9 + Math.sin(t * 2.3 + c.phase) * 0.14);
+      }
+    }
+
+    // 3. Optional subtle skylight breathing
+    for (let i = 0; i < animatedSkylights.length; i++) {
+      const sk = animatedSkylights[i]!;
+      if (sk.flicker) {
+        const pulse = 0.94 + Math.sin(elapsedSec * 1.1 + sk.phase) * 0.08;
+        sk.light.intensity = sk.baseIntensity * pulse;
+        if (sk.beamMat) sk.beamMat.opacity = 0.045 * pulse;
+      }
+    }
+
+    // 4. Floating rotating Golden Royal UrT Relic Crown/Helmet
+    for (let i = 0; i < animatedRelics.length; i++) {
+      const r = animatedRelics[i]!;
+      const t = elapsedSec;
+      r.relicPivot.position.y = r.baseY + Math.sin(t * 1.9 + r.phase) * 0.075;
+      r.relicPivot.rotation.y = t * 0.78 + r.phase;
+      r.haloRing.rotation.y = -t * 0.95 + r.phase;
+      r.haloRing.rotation.z = t * 0.52;
+      r.light.intensity = 6.2 + Math.sin(t * 2.6 + r.phase) * 1.1;
+    }
+
+    // 5. Gently swaying medieval heraldic banners
+    for (let i = 0; i < animatedBanners.length; i++) {
+      const bn = animatedBanners[i]!;
+      bn.clothPivot.rotation.x = Math.sin(elapsedSec * 1.45 + bn.phase) * 0.035;
+    }
+  };
+}
+
+const NON_SHADOW_SHADER_RE =
+  /(?:glass|water|slime|lava|nonsolid|hollow|flare|beam|glow|fog|mirror|sky|alpha|(?:^|[_/:-])(?:trans|transparent|light\d*|decal)(?:$|[_/:-]))/i;
+
+/**
+ * Returns `true` if a BSP shader batch represents opaque structural architecture that should
+ * cast directional shadows, excluding translucent glass, liquids, lava/lights, and hollow walls.
+ */
+function isStructuralShadowCaster(shaderName: string): boolean {
+  const trimmed = shaderName.trim();
+  if (!trimmed) return true;
+  return !NON_SHADOW_SHADER_RE.test(trimmed);
 }
 
 /**
@@ -264,6 +1360,7 @@ export function buildArenaScene(
   const geometries: THREE.BufferGeometry[] = [];
   const signMaterials: THREE.Material[] = [];
   const signTextures: THREE.Texture[] = [];
+  const sceneBounds = new THREE.Box3();
 
   for (const brush of arena.brushes) {
     const geo =
@@ -275,6 +1372,11 @@ export function buildArenaScene(
             brush.render_shape.climb_axis,
           );
 
+    geo.computeBoundingBox();
+    if (geo.boundingBox) {
+      sceneBounds.union(geo.boundingBox);
+    }
+
     geometries.push(geo);
     const mesh = new THREE.Mesh(geo);
     mesh.name = brush.label ?? `brush_${brush.id}`;
@@ -284,82 +1386,85 @@ export function buildArenaScene(
     group.add(mesh);
   }
 
-  // Diegetic calibration callout signs matching exact arena wing landmarks
-  const signs: THREE.Mesh[] = [
-    createZoneSign(
-      "STRAFE-JUMP COURSE",
-      "GAPS: 220 / 260 / 300 / 340 QU",
-      "#f2b824",
-      { x: -840, y: 785, z: 145 },
-      0,
-    ),
-    createZoneSign(
-      "220 QU",
-      "CIRCLE-JUMP",
-      "#2d8cff",
-      { x: -340, y: 785, z: 120 },
-      0,
-      2.3,
-      0.8,
-    ),
-    createZoneSign(
-      "260 QU",
-      "1× STRAFE",
-      "#2d8cff",
-      { x: 90, y: 785, z: 120 },
-      0,
-      2.3,
-      0.8,
-    ),
-    createZoneSign(
-      "300 QU",
-      "2× STRAFE",
-      "#f08c2e",
-      { x: 580, y: 785, z: 120 },
-      0,
-      2.3,
-      0.8,
-    ),
-    createZoneSign(
-      "340 QU PRO",
-      "3× CHAIN",
-      "#ff4d4d",
-      { x: 1120, y: 785, z: 120 },
-      0,
-      2.6,
-      0.85,
-    ),
-    createZoneSign(
-      "3× WALL-JUMP CORRIDOR",
-      "CHAIN UP TO 3 WALLS -> 160 QU BALCONY",
-      "#36e2ff",
-      { x: -120, y: -576, z: 215 },
-      0,
-    ),
-    createZoneSign(
-      "POWERSLIDE GATE",
-      "44 QU CLEARANCE · SPRINT + CROUCH",
-      "#f2b824",
-      { x: -756, y: -60, z: 102 },
-      Math.PI / 2,
-    ),
-    createZoneSign(
-      "SLICK ICE PAD",
-      "SURF_SLICK · LOW FRICTION",
-      "#6be0ff",
-      { x: -920, y: 405, z: 96 },
-      0,
-      3.4,
-      0.95,
-    ),
-    createZoneSign(
-      "STAIRS · RAMPS · LEDGE-GRAB",
-      "16 QU STEP-UP + 48/68 QU MANTLE CRATES",
-      "#52d17a",
-      { x: 608, y: 0, z: 158 },
-      -Math.PI / 2,
-    ),
-  ];
+  // Diegetic calibration callout signs only for the Calibration Yard arena
+  const isCalibrationArena = !arena.name || arena.name.toLowerCase().includes("calibration");
+  const signs: THREE.Mesh[] = isCalibrationArena
+    ? [
+        createZoneSign(
+          "STRAFE-JUMP COURSE",
+          "GAPS: 220 / 260 / 300 / 340 QU",
+          "#f2b824",
+          { x: -840, y: 785, z: 145 },
+          0,
+        ),
+        createZoneSign(
+          "220 QU",
+          "CIRCLE-JUMP",
+          "#2d8cff",
+          { x: -340, y: 785, z: 120 },
+          0,
+          2.3,
+          0.8,
+        ),
+        createZoneSign(
+          "260 QU",
+          "1× STRAFE",
+          "#2d8cff",
+          { x: 90, y: 785, z: 120 },
+          0,
+          2.3,
+          0.8,
+        ),
+        createZoneSign(
+          "300 QU",
+          "2× STRAFE",
+          "#f08c2e",
+          { x: 580, y: 785, z: 120 },
+          0,
+          2.3,
+          0.8,
+        ),
+        createZoneSign(
+          "340 QU PRO",
+          "3× CHAIN",
+          "#ff4d4d",
+          { x: 1120, y: 785, z: 120 },
+          0,
+          2.6,
+          0.85,
+        ),
+        createZoneSign(
+          "3× WALL-JUMP CORRIDOR",
+          "CHAIN UP TO 3 WALLS -> 160 QU BALCONY",
+          "#36e2ff",
+          { x: -120, y: -576, z: 215 },
+          0,
+        ),
+        createZoneSign(
+          "POWERSLIDE GATE",
+          "44 QU CLEARANCE · SPRINT + CROUCH",
+          "#f2b824",
+          { x: -756, y: -60, z: 102 },
+          Math.PI / 2,
+        ),
+        createZoneSign(
+          "SLICK ICE PAD",
+          "SURF_SLICK · LOW FRICTION",
+          "#6be0ff",
+          { x: -920, y: 405, z: 96 },
+          0,
+          3.4,
+          0.95,
+        ),
+        createZoneSign(
+          "STAIRS · RAMPS · LEDGE-GRAB",
+          "16 QU STEP-UP + 48/68 QU MANTLE CRATES",
+          "#52d17a",
+          { x: 608, y: 0, z: 158 },
+          -Math.PI / 2,
+        ),
+      ]
+    : [];
 
   for (const sign of signs) {
     group.add(sign);
@@ -369,12 +1474,211 @@ export function buildArenaScene(
     if (mat.map) signTextures.push(mat.map);
   }
 
+  // Optional atmospheric castle point lights (braziers, crystals, skylights) & landmarks (plaques, relics, banners)
+  const update = buildArenaLightsAndLandmarks(
+    arena,
+    registry,
+    group,
+    geometries,
+    signMaterials,
+    signTextures,
+  );
+
   return {
     group,
+    bounds: sceneBounds.isEmpty() ? undefined : sceneBounds,
+    update,
     dispose: () => {
       for (const g of geometries) g.dispose();
       for (const m of signMaterials) m.dispose();
       for (const t of signTextures) t.dispose();
+    },
+  };
+}
+
+/**
+ * Constructs a 1:1 Three.js WebGPU PBR scene directly from a compiled Quake III / Urban Terror
+ * IBSP v46 map (`crates/bsp-loader`'s `LoadedBspMap`), binding every pre-batched material mesh
+ * to `MaterialRegistry` so Texture Pack hot-swaps and TSL layer modifiers (Wetness, Grime,
+ * Anti-Tiling, Tac Goggles) update the entire real BSP map with zero shader recompiles.
+ */
+export function buildBspArenaScene(
+  bsp: LoadedBspMapDto,
+  registry: MaterialRegistry,
+  options: BuildBspArenaOptions = {},
+): BuiltArenaScene {
+  const group = new THREE.Group();
+  group.name = bsp.map_name || "bsp_map";
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const localMaterials: THREE.Material[] = [];
+  const sceneBounds = new THREE.Box3();
+
+  for (let i = 0; i < bsp.render_meshes.length; i++) {
+    const batch = bsp.render_meshes[i];
+    if (!batch || batch.positions.length === 0 || batch.indices.length === 0) {
+      continue;
+    }
+
+    const positions =
+      batch.positions instanceof Float32Array
+        ? batch.positions
+        : new Float32Array(batch.positions);
+    const vertexCount = Math.floor(positions.length / 3);
+    if (vertexCount === 0) {
+      continue;
+    }
+
+    const normals =
+      batch.normals instanceof Float32Array
+        ? batch.normals
+        : new Float32Array(batch.normals);
+    const uvs =
+      batch.uvs instanceof Float32Array ? batch.uvs : new Float32Array(batch.uvs);
+    const indices =
+      batch.indices instanceof Uint32Array ? batch.indices : new Uint32Array(batch.indices);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+
+    if (normals.length === positions.length) {
+      geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    }
+
+    if (uvs.length === vertexCount * 2) {
+      geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    } else {
+      geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(vertexCount * 2), 2));
+    }
+
+    // Always use Uint32 index buffers so large BSP batches (> 65,535 verts) never overflow.
+    geo.setIndex(new THREE.Uint32BufferAttribute(indices, 1));
+
+    if (normals.length !== positions.length) {
+      geo.computeVertexNormals();
+    }
+
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    if (geo.boundingBox && !geo.boundingBox.isEmpty()) {
+      sceneBounds.union(geo.boundingBox);
+    }
+
+    geometries.push(geo);
+
+    const mesh = new THREE.Mesh(geo);
+    mesh.name = batch.shader_name || `bsp_batch_${i}`;
+    mesh.receiveShadow = true;
+    mesh.castShadow = isStructuralShadowCaster(batch.shader_name);
+    mesh.userData = {
+      semanticMaterialId: batch.semantic_material_id,
+      shaderName: batch.shader_name,
+    };
+
+    registry.bindMesh(mesh, batch.semantic_material_id);
+    group.add(mesh);
+  }
+
+  // Subtle translucent glowing cyan portal gates & compact pads for jump-map teleporters.
+  // Large multi-room fall-catch safety triggers are skipped so they never obscure jump halls.
+  const teleporterGroup = new THREE.Group();
+  teleporterGroup.name = "bsp_teleporters";
+  teleporterGroup.visible = options.showTeleporters ?? true;
+
+  if (bsp.teleporters && bsp.teleporters.length > 0) {
+    let portalFillMat: THREE.MeshBasicMaterial | null = null;
+    let portalEdgeMat: THREE.LineBasicMaterial | null = null;
+
+    for (let i = 0; i < bsp.teleporters.length; i++) {
+      const tp = bsp.teleporters[i];
+      if (!tp) continue;
+
+      const x0 = tp.bounds.min.x * QU_TO_METERS;
+      const x1 = tp.bounds.max.x * QU_TO_METERS;
+      const y0 = tp.bounds.min.z * QU_TO_METERS; // Sim Z -> Render Y
+      const y1 = tp.bounds.max.z * QU_TO_METERS;
+      const z0 = -tp.bounds.max.y * QU_TO_METERS; // Sim Y -> Render -Z
+      const z1 = -tp.bounds.min.y * QU_TO_METERS;
+
+      const sx = x1 - x0;
+      const sy = y1 - y0;
+      const sz = z1 - z0;
+      if (sx <= 0 || sy <= 0 || sz <= 0) continue;
+
+      const maxDim = Math.max(sx, sy, sz);
+      const minDim = Math.min(sx, sy, sz);
+      const isFlatPad = sy < 1.0;
+
+      // Render genuine vertical portal gates (<= 10.5m) & compact floor pads (<= 8.5m),
+      // omitting giant pit-reset triggers (often 20m..270m wide).
+      const isWalkInGate = !isFlatPad && maxDim <= 10.5 && minDim <= 1.5;
+      const isCompactPad = isFlatPad && Math.max(sx, sz) <= 8.5 && minDim <= 1.0;
+      if (!isWalkInGate && !isCompactPad) continue;
+
+      if (!portalFillMat) {
+        portalFillMat = new THREE.MeshBasicMaterial({
+          color: 0x22e8ff,
+          transparent: true,
+          opacity: 0.16,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+        });
+        localMaterials.push(portalFillMat);
+      }
+      if (!portalEdgeMat) {
+        portalEdgeMat = new THREE.LineBasicMaterial({
+          color: 0x62f7ff,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        });
+        localMaterials.push(portalEdgeMat);
+      }
+
+      const visX = Math.max(sx, 0.08);
+      const visY = Math.max(sy, 0.08);
+      const visZ = Math.max(sz, 0.08);
+
+      const boxGeo = new THREE.BoxGeometry(visX, visY, visZ);
+      const edgesGeo = new THREE.EdgesGeometry(boxGeo);
+      geometries.push(boxGeo, edgesGeo);
+
+      const cx = (x0 + x1) * 0.5;
+      const cy = (y0 + y1) * 0.5 + (isFlatPad ? 0.04 : 0);
+      const cz = (z0 + z1) * 0.5;
+      const targetLabel = tp.target ?? tp.target_name ?? `teleporter_${i}`;
+
+      const portalMesh = new THREE.Mesh(boxGeo, portalFillMat);
+      portalMesh.name = `teleporter_portal_${targetLabel}`;
+      portalMesh.position.set(cx, cy, cz);
+      portalMesh.castShadow = false;
+      portalMesh.receiveShadow = false;
+      portalMesh.userData = {
+        teleporterTarget: targetLabel,
+        destPos: tp.dest_pos,
+        destYaw: tp.dest_yaw,
+      };
+
+      const frameLines = new THREE.LineSegments(edgesGeo, portalEdgeMat);
+      frameLines.name = `teleporter_frame_${targetLabel}`;
+      frameLines.position.set(cx, cy, cz);
+
+      teleporterGroup.add(portalMesh, frameLines);
+    }
+  }
+
+  if (teleporterGroup.children.length > 0) {
+    group.add(teleporterGroup);
+  }
+
+  return {
+    group,
+    bounds: sceneBounds.isEmpty() ? undefined : sceneBounds,
+    teleporterGroup,
+    dispose: () => {
+      for (const g of geometries) g.dispose();
+      for (const m of localMaterials) m.dispose();
     },
   };
 }

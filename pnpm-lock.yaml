@@ -12,6 +12,12 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
+  packages/audio-engine:
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
   packages/material-system:
     dependencies:
       three:
@@ -21,6 +27,12 @@ importers:
       '@types/three':
         specifier: ^0.188.0
         version: 0.188.0
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/net-client:
+    devDependencies:
       typescript:
         specifier: ^5.8.2
         version: 5.9.3
@@ -43,9 +55,15 @@ importers:
 
   packages/web-client:
     dependencies:
+      '@urt-hd/audio-engine':
+        specifier: workspace:*
+        version: link:../audio-engine
       '@urt-hd/material-system':
         specifier: workspace:*
         version: link:../material-system
+      '@urt-hd/net-client':
+        specifier: workspace:*
+        version: link:../net-client
       '@urt-hd/renderer':
         specifier: workspace:*
         version: link:../renderer

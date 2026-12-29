@@ -5,6 +5,8 @@ members = [
     "crates/sim-wasm",
     "crates/net-protocol",
     "crates/game-server",
+    "crates/map-compiler",
+    "crates/bsp-loader",
 ]
 
 [workspace.package]

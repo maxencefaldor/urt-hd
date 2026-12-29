@@ -7,7 +7,7 @@
     "build:wasm": "wasm-pack build crates/sim-wasm --target web --out-dir ../../packages/web-client/src/wasm --out-name sim_wasm --release",
     "build:wasm:dev": "wasm-pack build crates/sim-wasm --target web --out-dir ../../packages/web-client/src/wasm --out-name sim_wasm --dev",
     "dev": "pnpm --filter @urt-hd/web-client dev",
-    "build": "pnpm run build:wasm && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build",
+    "build": "pnpm run build:wasm && pnpm --filter @urt-hd/audio-engine build && pnpm --filter @urt-hd/net-client build && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build",
     "typecheck": "pnpm -r typecheck",
     "test:rust": "cargo test --workspace",
     "test": "pnpm run test:rust && pnpm run typecheck"

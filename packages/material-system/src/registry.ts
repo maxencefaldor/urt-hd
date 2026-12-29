@@ -93,7 +93,26 @@ export class MaterialRegistry {
     this.uniforms.grime.value = this.modifiers.grime;
     this.uniforms.macroVariation.value = this.modifiers.macroVariation;
     this.uniforms.normalStrength.value = this.modifiers.normalStrength;
+    this.uniforms.tacGoggles.value = this.modifiers.tacGoggles;
     return this.getModifiers();
+  }
+
+  /** Convenience toggle/blend for UrT Tactical Goggles (0..1) with zero shader recompiles. */
+  setTacGoggles(amount: number): void {
+    const clamped = Math.max(0, Math.min(1, amount));
+    if (this.modifiers.tacGoggles === clamped) return;
+    this.modifiers.tacGoggles = clamped;
+    this.uniforms.tacGoggles.value = clamped;
+  }
+
+  /** Updates the shared TSL time uniform (seconds) for animated materials (e.g. fountain water ripples). */
+  updateTime(elapsedSec: number): void {
+    this.uniforms.time.value = elapsedSec;
+  }
+
+  /** Returns the current shared TSL animation timestamp (seconds). */
+  getTime(): number {
+    return this.uniforms.time.value;
   }
 
   onPackChange(listener: PackChangeListener): () => void {
@@ -141,7 +160,9 @@ export class MaterialRegistry {
     }
     this.activePack = nextPack;
     if (applyDefaultModifiers) {
-      this.setModifiers(nextPack.defaultModifiers);
+      // Preserve active Tac Goggles state across hot texture-pack swaps
+      const currentTac = this.modifiers.tacGoggles;
+      this.setModifiers({ ...nextPack.defaultModifiers, tacGoggles: currentTac });
     }
     this.rebuildAllBoundMaterials();
     for (const listener of this.listeners) {

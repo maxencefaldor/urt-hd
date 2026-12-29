@@ -1,0 +1,11 @@
+[package]
+name = "map-compiler"
+version = "0.1.0"
+edition = "2021"
+license = "PROPRIETARY"
+description = "Quake / TrenchBroom (Standard & Valve 220) .map parser and compiler to sim-core ArenaDefinition JSON"
+
+[dependencies]
+sim-core = { path = "../sim-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

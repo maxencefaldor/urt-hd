@@ -33,7 +33,7 @@ export class FpsCameraRig {
   constructor(aspect: number, baseFov = 100) {
     this.baseFov = baseFov;
     this.currentFov = baseFov;
-    this.camera = new THREE.PerspectiveCamera(baseFov, aspect, 0.08, 320);
+    this.camera = new THREE.PerspectiveCamera(baseFov, aspect, 0.08, 900);
   }
 
   setBaseFov(fov: number): void {

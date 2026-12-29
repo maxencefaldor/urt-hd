@@ -128,11 +128,10 @@ impl Vec3 {
         }
     }
 
-    /// Quake III `SnapVector` integer truncation toward nearest integer.
-    /// Useful when emulating exact legacy id Tech 3 network velocity quantization.
+    /// Quake III / Urban Terror `SnapVector` — rounds each component to nearest integer.
     #[inline]
     pub fn snap_q3(self) -> Self {
-        Self::new(self.x.trunc(), self.y.trunc(), self.z.trunc())
+        Self::new(self.x.round(), self.y.round(), self.z.round())
     }
 }
 

@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage Linux release build for the UrT HD 125Hz Authoritative Dedicated Server.
+# Build from repository root:
+#   docker build -f infra/Dockerfile.server -t urt-hd/game-server:latest .
+
+FROM rust:1-bookworm AS builder
+
+WORKDIR /build
+
+# Copy workspace manifests & lockfile
+COPY Cargo.toml Cargo.lock ./
+COPY crates/sim-core ./crates/sim-core
+COPY crates/sim-wasm ./crates/sim-wasm
+COPY crates/net-protocol ./crates/net-protocol
+COPY crates/game-server ./crates/game-server
+COPY crates/map-compiler ./crates/map-compiler
+COPY assets/maps ./assets/maps
+
+# Build release dedicated server binary (LTO + opt-level 3 per workspace release profile)
+RUN cargo build --release --locked -p game-server \
+    && strip /build/target/release/game-server
+
+# Compile default TrenchBroom .map assets into sim-core ArenaDefinition JSON
+RUN cargo run --release --manifest-path crates/map-compiler/Cargo.toml -- \
+    assets/maps/ut_turnpike_mini.map /build/ut_turnpike_mini.json
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 urt \
+    && useradd --uid 10001 --gid 10001 --shell /usr/sbin/nologin --create-home urt
+
+WORKDIR /opt/urt-hd
+
+COPY --from=builder /build/target/release/game-server /usr/local/bin/game-server
+COPY --from=builder /build/ut_turnpike_mini.json /opt/urt-hd/maps/ut_turnpike_mini.json
+
+ENV HOST=0.0.0.0 \
+    PORT=7777 \
+    MAP_JSON=/opt/urt-hd/maps/ut_turnpike_mini.json
+
+# 7777/tcp: WebSocket live multiplayer | 7777/udp: WebTransport HTTP/3 QUIC datagrams
+EXPOSE 7777/tcp
+EXPOSE 7777/udp
+
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/game-server"]
