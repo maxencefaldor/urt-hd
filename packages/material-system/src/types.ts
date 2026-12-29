@@ -1,0 +1,136 @@
+export type SemanticMaterialId =
+  | "concrete/floor_grid"
+  | "concrete/urban_wall"
+  | "concrete/platform_clean"
+  | "asphalt/slide_lane"
+  | "metal/walljump_panel"
+  | "metal/trim_dark"
+  | "wood/crate_military"
+  | "brick/industrial"
+  | "hazard/stripe"
+  | "ice/slick_pad"
+  | (string & {});
+
+export type FootstepClass = "concrete" | "metal" | "wood" | "asphalt" | "brick" | "ice";
+
+export type QualityTier = "low" | "medium" | "high" | "ultra";
+
+export interface SurfacePhysicsMeta {
+  footstepClass: FootstepClass;
+  penetrationMultiplier: number;
+  decalType: "stone" | "metal" | "wood" | "ice";
+}
+
+/**
+ * Live GPU uniform modifiers composed inside our TSL node material graph.
+ * Adjusting these updates every surface in the arena at full framerate with zero shader rebuilds.
+ */
+export interface MaterialLayerModifiers {
+  /** Rain wetness & upward-facing puddle mask (0..1). */
+  wetness: number;
+  /** Architectural weathering & macro grime blend (0..1). */
+  grime: number;
+  /** Anti-tiling macro tonal/roughness variation (0..1). */
+  macroVariation: number;
+  /** Tangent-space normal map intensity (0..2). */
+  normalStrength: number;
+}
+
+export type ProceduralPattern =
+  | "concrete_grid"
+  | "concrete_wall"
+  | "concrete_clean"
+  | "asphalt"
+  | "metal_walljump"
+  | "metal_trim"
+  | "wood_crate"
+  | "brick"
+  | "hazard_stripe"
+  | "ice_slick";
+
+export interface ProceduralPbrSpec {
+  pattern: ProceduralPattern;
+  baseColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  roughnessBase: number;
+  roughnessVariance: number;
+  metalnessBase: number;
+  bumpDepth: number;
+  /** World-space meters per single texture tile (e.g., 2.0m = 64 QU). */
+  tileMeters: number;
+  /** Optional subtle emissive tint for futuristic/noir packs. */
+  emissiveColor?: string;
+  emissiveIntensity?: number;
+}
+
+/**
+ * External GPU-compressed PBR channels (KTX2/Basis Universal or WebP/PNG).
+ * When provided on a material slot, the registry streams these directly onto the GPU
+ * instead of synthesizing procedural PBR textures.
+ */
+export interface ExternalPbrSources {
+  albedoUrl: string;
+  normalUrl?: string;
+  /** Packed ORM texture: R = Ambient Occlusion, G = Roughness, B = Metallic. */
+  ormUrl?: string;
+  tileMeters: number;
+}
+
+export interface MaterialSlotDefinition {
+  id: SemanticMaterialId;
+  displayName: string;
+  procedural: ProceduralPbrSpec;
+  external?: ExternalPbrSources;
+}
+
+export interface EnvironmentLightingPreset {
+  skyTop: string;
+  skyHorizon: string;
+  groundBounce: string;
+  sunColor: string;
+  sunIntensity: number;
+  sunDirection: [number, number, number];
+  hemiIntensity: number;
+  fogColor: string;
+  fogDensity: number;
+  exposure: number;
+}
+
+export interface TexturePackManifest {
+  id: string;
+  name: string;
+  tagline: string;
+  author: string;
+  version: string;
+  defaultModifiers: MaterialLayerModifiers;
+  lighting: EnvironmentLightingPreset;
+  materials: Record<string, MaterialSlotDefinition>;
+}
+
+/**
+ * Canonical physics/audio metadata per semantic material ID.
+ * Completely independent of whichever visual Texture Pack a player activates.
+ */
+export const SURFACE_PHYSICS_CATALOG: Record<string, SurfacePhysicsMeta> = {
+  "concrete/floor_grid": { footstepClass: "concrete", penetrationMultiplier: 0.35, decalType: "stone" },
+  "concrete/urban_wall": { footstepClass: "concrete", penetrationMultiplier: 0.25, decalType: "stone" },
+  "concrete/platform_clean": { footstepClass: "concrete", penetrationMultiplier: 0.35, decalType: "stone" },
+  "asphalt/slide_lane": { footstepClass: "asphalt", penetrationMultiplier: 0.3, decalType: "stone" },
+  "metal/walljump_panel": { footstepClass: "metal", penetrationMultiplier: 0.5, decalType: "metal" },
+  "metal/trim_dark": { footstepClass: "metal", penetrationMultiplier: 0.45, decalType: "metal" },
+  "wood/crate_military": { footstepClass: "wood", penetrationMultiplier: 0.85, decalType: "wood" },
+  "brick/industrial": { footstepClass: "brick", penetrationMultiplier: 0.4, decalType: "stone" },
+  "hazard/stripe": { footstepClass: "metal", penetrationMultiplier: 0.55, decalType: "metal" },
+  "ice/slick_pad": { footstepClass: "ice", penetrationMultiplier: 0.65, decalType: "ice" },
+};
+
+export function getSurfacePhysicsMeta(materialId: string): SurfacePhysicsMeta {
+  return (
+    SURFACE_PHYSICS_CATALOG[materialId] ?? {
+      footstepClass: "concrete",
+      penetrationMultiplier: 0.35,
+      decalType: "stone",
+    }
+  );
+}

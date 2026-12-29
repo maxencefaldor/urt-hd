@@ -1,0 +1,19 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+
+# Node / pnpm
+node_modules/
+dist/
+.vite/
+
+# Generated WASM bindings (built via `pnpm build:wasm`)
+packages/web-client/src/wasm/
+
+# OS & Editors
+.DS_Store
+*.swp
+.idea/
+.vscode/
+*.log

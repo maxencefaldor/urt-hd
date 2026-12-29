@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Run Rust physics & protocol test suite
+        run: cargo test --workspace --locked || cargo test --workspace
+      - name: Build WASM simulation core
+        run: wasm-pack build crates/sim-wasm --target web --out-dir ../../packages/web-client/src/wasm --out-name sim_wasm --release
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install JS workspace dependencies
+        run: pnpm install
+      - name: Typecheck & build web client
+        run: pnpm run typecheck && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build

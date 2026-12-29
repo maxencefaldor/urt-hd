@@ -1,0 +1,18 @@
+{
+  "name": "urt-hd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "UrT HD — Browser-first competitive tactical movement FPS inspired by Urban Terror, powered by Rust/WASM 125Hz PMove physics and Three.js WebGPU/TSL modular PBR rendering.",
+  "scripts": {
+    "build:wasm": "wasm-pack build crates/sim-wasm --target web --out-dir ../../packages/web-client/src/wasm --out-name sim_wasm --release",
+    "build:wasm:dev": "wasm-pack build crates/sim-wasm --target web --out-dir ../../packages/web-client/src/wasm --out-name sim_wasm --dev",
+    "dev": "pnpm --filter @urt-hd/web-client dev",
+    "build": "pnpm run build:wasm && pnpm --filter @urt-hd/material-system build && pnpm --filter @urt-hd/renderer build && pnpm --filter @urt-hd/web-client build",
+    "typecheck": "pnpm -r typecheck",
+    "test:rust": "cargo test --workspace",
+    "test": "pnpm run test:rust && pnpm run typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}
