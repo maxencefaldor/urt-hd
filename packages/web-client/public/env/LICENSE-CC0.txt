@@ -13,3 +13,6 @@ Included Poly Haven HDRI Assets:
 - overcast_soil_puresky_1k.hdr
     Asset: Overcast Soil (Pure Sky) — 1K Radiance HDR
     Source: https://polyhaven.com/a/overcast_soil_puresky
+- table_mountain_2_puresky_1k.hdr
+    Asset: Table Mountain 2 (Pure Sky) — 1K Radiance HDR (Golden-Hour Sunlit Sky)
+    Source: https://polyhaven.com/a/table_mountain_2_puresky

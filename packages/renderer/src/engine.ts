@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
+import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { MeshBasicNodeMaterial, PMREMGenerator, WebGPURenderer } from "three/webgpu";
 import { color, mix, normalWorld, smoothstep } from "three/tsl";
 import {
@@ -11,6 +11,8 @@ export type LightingPresetWithHdri = EnvironmentLightingPreset & {
   /** Optional Poly Haven / CC0 equirectangular `.hdr` skybox & IBL environment map URL. */
   hdriUrl?: string;
 };
+
+export type UnderwaterLiquidKind = "water" | "slime" | "lava";
 import {
   buildArenaScene,
   buildBspArenaScene,
@@ -54,7 +56,7 @@ export class RenderEngine {
   private skyMesh: THREE.Mesh;
   private pmrem: PMREMGenerator | null = null;
   private envRenderTarget: THREE.RenderTarget | null = null;
-  private rgbeLoader: RGBELoader | null = null;
+  private hdrLoader: HDRLoader | null = null;
   private hdriBackgroundTexture: THREE.DataTexture | null = null;
   private activeHdriUrl: string | null = null;
   private hdriLoadGen = 0;
@@ -63,10 +65,17 @@ export class RenderEngine {
   private unsubscribePack: (() => void) | null = null;
   private backendLabel = "WebGPU";
   private initialized = false;
+  private isLightmappedBsp = false;
   private startTimeMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   private lastSyncedTacGoggles = -1;
   private baseFogColor = new THREE.Color("#b8cde3");
+  private baseFogDensity = 0.0042;
+  private underwaterActive = false;
+  private underwaterKind: UnderwaterLiquidKind = "water";
   private readonly nvgFogColor = new THREE.Color("#0c2e22");
+  private readonly waterFogColor = new THREE.Color("#0a3642");
+  private readonly slimeFogColor = new THREE.Color("#183d14");
+  private readonly lavaFogColor = new THREE.Color("#591904");
   private readonly sunDirection = new THREE.Vector3(0.55, 0.78, 0.35).normalize();
   private sunDistance = 72;
   private followCameraShadow = false;
@@ -82,12 +91,13 @@ export class RenderEngine {
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
+    this.scene.environmentIntensity = 0.65;
 
     const width = Math.max(1, opts.canvas.clientWidth || window.innerWidth);
     const height = Math.max(1, opts.canvas.clientHeight || window.innerHeight);
@@ -103,7 +113,7 @@ export class RenderEngine {
     this.vfx = new CombatVfxManager(this.scene);
 
     // Primary directional sunlight with high-res shadow frustum covering the calibration yard
-    this.sunLight = new THREE.DirectionalLight("#fff4e2", 3.0);
+    this.sunLight = new THREE.DirectionalLight("#fff4e2", 1.8);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
@@ -113,22 +123,22 @@ export class RenderEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.028;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.035;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     // Hemisphere ambient sky/ground bounce
-    this.hemiLight = new THREE.HemisphereLight("#c7dcf2", "#4f4a43", 0.95);
+    this.hemiLight = new THREE.HemisphereLight("#c7dcf2", "#4f4a43", 0.45);
     this.scene.add(this.hemiLight);
 
-    // Cool opposite sky rim fill for crisp architectural & tactical silhouettes
-    this.fillLight = new THREE.DirectionalLight("#90b8e8", 0.68);
+    // Cool opposite sky rim fill for non-lightmapped arenas (disabled on lightmapped BSP maps)
+    this.fillLight = new THREE.DirectionalLight("#90b8e8", 0.25);
     this.fillLight.position.set(-40, 28, -32);
     this.scene.add(this.fillLight);
 
-    // Subtle warm opposing travertine bounce light so shadowed castle interiors & vaults stay richly readable
-    this.bounceLight = new THREE.DirectionalLight("#b89c7a", 0.42);
+    // Subtle warm ground bounce for non-lightmapped arenas (disabled on lightmapped BSP maps)
+    this.bounceLight = new THREE.DirectionalLight("#b89c7a", 0.15);
     this.bounceLight.position.set(-28, -12, 34);
     this.scene.add(this.bounceLight);
 
@@ -170,20 +180,48 @@ export class RenderEngine {
     this.syncTacGogglesState(clamped);
   }
 
+  /**
+   * Switches underwater / liquid immersion atmosphere when the player's eyes submerge
+   * (`water_level === 3`), applying dense translucent teal water fog, toxic slime fog, or
+   * fiery lava fog and dimming the skybox cleanly, then restoring map atmosphere upon surfacing.
+   */
+  setUnderwater(submerged: boolean, liquidKind: UnderwaterLiquidKind = "water"): void {
+    const rawKind = (liquidKind || "water").toLowerCase();
+    const normalizedKind: UnderwaterLiquidKind =
+      rawKind === "lava" ? "lava" : rawKind === "slime" ? "slime" : "water";
+
+    if (
+      this.underwaterActive === submerged &&
+      (!submerged || this.underwaterKind === normalizedKind)
+    ) {
+      return;
+    }
+
+    this.underwaterActive = submerged;
+    if (submerged) {
+      this.underwaterKind = normalizedKind;
+    }
+    this.syncAtmosphereState();
+  }
+
   loadArena(arena: ArenaDefinitionDto): void {
     if (this.arenaScene) {
       this.scene.remove(this.arenaScene.group);
       this.arenaScene.dispose();
     }
     this.vfx.clearAll();
+    this.isLightmappedBsp = false;
+    this.underwaterActive = false;
     this.arenaScene = buildArenaScene(arena, this.registry);
     this.scene.add(this.arenaScene.group);
     this.configureShadowFrustumForArena(this.arenaScene.bounds, false);
+    this.applyLightingPreset(this.registry.getActiveLighting());
   }
 
   /**
    * Loads a compiled Quake III / Urban Terror IBSP v46 map (`LoadedBspMapDto`) directly into
-   * the WebGPU scene with dynamic shadow-frustum sizing and full MaterialRegistry hot-swap support.
+   * the WebGPU scene with dynamic shadow-frustum sizing, physically balanced BSP lightmap
+   * lighting, translucent water synthesis, and full MaterialRegistry hot-swap support.
    */
   loadBspMap(bsp: LoadedBspMapDto, options?: BuildBspArenaOptions): void {
     if (this.arenaScene) {
@@ -191,10 +229,13 @@ export class RenderEngine {
       this.arenaScene.dispose();
     }
     this.vfx.clearAll();
+    this.isLightmappedBsp = Boolean(bsp.lightmap_atlas_png_b64?.trim());
+    this.underwaterActive = false;
     this.arenaScene = buildBspArenaScene(bsp, this.registry, options);
     this.scene.add(this.arenaScene.group);
     const spawnFocus = simToRenderPos(bsp.spawn_pos.x, bsp.spawn_pos.y, bsp.spawn_pos.z);
     this.configureShadowFrustumForArena(this.arenaScene.bounds, true, spawnFocus);
+    this.applyLightingPreset(this.registry.getActiveLighting());
   }
 
   /** Toggles visibility of subtle glowing cyan teleporter portal markers on BSP maps. */
@@ -206,7 +247,6 @@ export class RenderEngine {
 
   applyLightingPreset(preset: LightingPresetWithHdri): void {
     this.sunLight.color.set(preset.sunColor);
-    this.sunLight.intensity = preset.sunIntensity;
     this.sunDirection
       .set(preset.sunDirection[0], preset.sunDirection[1], preset.sunDirection[2])
       .normalize();
@@ -214,12 +254,9 @@ export class RenderEngine {
 
     this.hemiLight.color.set(preset.skyHorizon);
     this.hemiLight.groundColor.set(preset.groundBounce);
-    this.hemiLight.intensity = preset.hemiIntensity;
 
-    // Orient cool sky fill opposite sun azimuth and warm architectural ground bounce to keep interiors readable
     const skyFillColor = new THREE.Color(preset.skyTop).lerp(new THREE.Color(preset.skyHorizon), 0.55);
     this.fillLight.color.copy(skyFillColor);
-    this.fillLight.intensity = Math.max(0.45, preset.hemiIntensity * 0.62);
     this.fillLight.position.set(
       -this.sunDirection.x * 48,
       Math.max(18, this.sunDirection.y * 36),
@@ -231,21 +268,35 @@ export class RenderEngine {
       0.38,
     );
     this.bounceLight.color.copy(warmBounceColor);
-    this.bounceLight.intensity = Math.max(0.28, preset.hemiIntensity * 0.38);
     this.bounceLight.position.set(
       -this.sunDirection.x * 32 + this.sunDirection.z * 18,
       10,
       -this.sunDirection.z * 32 - this.sunDirection.x * 18,
     );
 
-    this.baseFogColor.set(preset.fogColor);
-    const fog = new THREE.FogExp2(preset.fogColor, preset.fogDensity);
-    const tac = this.registry.getModifiers().tacGoggles;
-    if (tac > 0.001) {
-      fog.color.lerp(this.nvgFogColor, tac * 0.85);
+    // Calibrate direct / ambient / IBL balance so baked-lightmap BSP maps preserve rich radiosity
+    // shadow contrast inside cloisters & tunnels instead of stacking +2.5 stops of flat fill light.
+    const packSunScale = Math.max(0.55, Math.min(1.0, preset.sunIntensity / 2.85));
+    if (this.isLightmappedBsp) {
+      this.sunLight.intensity = 0.9 * packSunScale;
+      this.hemiLight.intensity = 0.1;
+      this.fillLight.intensity = 0.0;
+      this.bounceLight.intensity = 0.0;
+      this.scene.environmentIntensity = 0.48;
+      this.renderer.toneMappingExposure = 0.92;
+      this.baseFogDensity = preset.fogDensity > 0.006 ? 0.0046 : 0.0024;
+    } else {
+      this.sunLight.intensity = 1.8 * packSunScale;
+      this.hemiLight.intensity = 0.45;
+      this.fillLight.intensity = 0.25;
+      this.bounceLight.intensity = 0.15;
+      this.scene.environmentIntensity = 0.65;
+      this.renderer.toneMappingExposure = 1.0;
+      this.baseFogDensity = preset.fogDensity;
     }
-    this.scene.fog = fog;
-    this.renderer.toneMappingExposure = preset.exposure;
+
+    this.baseFogColor.set(preset.fogColor);
+    this.syncAtmosphereState();
 
     // Rebuild procedural TSL sky dome gradient material (used directly or as instant 0ms fallback while HDRI streams)
     const oldSkyMat = this.skyMesh.material as THREE.Material;
@@ -258,6 +309,7 @@ export class RenderEngine {
     if (nextHdriUrl && nextHdriUrl === this.activeHdriUrl && this.hdriBackgroundTexture) {
       this.scene.background = this.hdriBackgroundTexture;
       this.skyMesh.visible = false;
+      this.syncAtmosphereState();
       return;
     }
 
@@ -276,7 +328,7 @@ export class RenderEngine {
     // Instant 0ms fallback: synthesize procedural PMREM IBL immediately so first frames look rich
     this.applyProceduralPmrem(preset);
 
-    // If preset defines a real equirectangular `.hdr` skybox (e.g. Poly Haven CC0), stream it in via RGBELoader
+    // If preset defines a real equirectangular `.hdr` skybox (e.g. Poly Haven CC0), stream it in via HDRLoader
     if (nextHdriUrl) {
       void this.loadHdriEnvironment(nextHdriUrl, loadGen);
     }
@@ -313,11 +365,11 @@ export class RenderEngine {
     envScene.add(horizonHalo);
 
     const nextEnv = this.pmrem.fromScene(envScene, 0.04);
-    if (this.envRenderTarget) {
-      this.envRenderTarget.dispose();
-    }
+    const prevEnvTarget = this.envRenderTarget;
     this.envRenderTarget = nextEnv;
     this.scene.environment = nextEnv.texture;
+    this.viewmodel.setEnvironmentMap(nextEnv.texture);
+    prevEnvTarget?.dispose();
 
     envSphere.geometry.dispose();
     (envSphere.material as THREE.Material).dispose();
@@ -328,13 +380,13 @@ export class RenderEngine {
   }
 
   private async loadHdriEnvironment(hdriUrl: string, loadGen: number): Promise<void> {
-    if (!this.rgbeLoader) {
-      this.rgbeLoader = new RGBELoader();
-      this.rgbeLoader.setDataType(THREE.HalfFloatType);
+    if (!this.hdrLoader) {
+      this.hdrLoader = new HDRLoader();
+      this.hdrLoader.setDataType(THREE.HalfFloatType);
     }
 
     try {
-      const hdrTex = await this.rgbeLoader.loadAsync(hdriUrl);
+      const hdrTex = await this.hdrLoader.loadAsync(hdriUrl);
       if (this.disposed || loadGen !== this.hdriLoadGen) {
         hdrTex.dispose();
         return;
@@ -347,13 +399,14 @@ export class RenderEngine {
 
       if (this.pmrem) {
         const nextEnv = this.pmrem.fromEquirectangular(hdrTex);
-        if (this.envRenderTarget) {
-          this.envRenderTarget.dispose();
-        }
+        const prevEnvTarget = this.envRenderTarget;
         this.envRenderTarget = nextEnv;
         this.scene.environment = nextEnv.texture;
+        this.viewmodel.setEnvironmentMap(nextEnv.texture);
+        prevEnvTarget?.dispose();
       } else {
         this.scene.environment = hdrTex;
+        this.viewmodel.setEnvironmentMap(hdrTex);
       }
 
       this.hdriBackgroundTexture = hdrTex;
@@ -361,9 +414,8 @@ export class RenderEngine {
       this.scene.background = hdrTex;
       this.skyMesh.visible = false;
 
-      // Sync current Tac Goggles sky dimming if NVG is already active
-      const tac = this.registry.getModifiers().tacGoggles;
-      this.scene.backgroundIntensity = THREE.MathUtils.lerp(1.0, 0.25, tac);
+      // Sync active underwater / Tac Goggles atmosphere dimming cleanly onto the newly loaded HDRI
+      this.syncAtmosphereState();
     } catch {
       // Keep procedural TSL sky dome + PMREM fallback gracefully if HDRI URL is unreachable
     }
@@ -423,6 +475,7 @@ export class RenderEngine {
     this.disposed = true;
     this.hdriLoadGen++;
     this.unsubscribePack?.();
+    this.viewmodel.setEnvironmentMap(null);
     this.viewmodel.dispose();
     this.characters.dispose();
     this.vfx.dispose();
@@ -447,9 +500,50 @@ export class RenderEngine {
     this.lastSyncedTacGoggles = amount;
     this.characters.setTacGoggles(amount);
     this.viewmodel.setTacGoggles(amount);
-    this.scene.backgroundIntensity = THREE.MathUtils.lerp(1.0, 0.25, amount);
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(this.baseFogColor).lerp(this.nvgFogColor, amount * 0.85);
+    this.syncAtmosphereState();
+  }
+
+  private syncAtmosphereState(): void {
+    const tac = this.registry.getModifiers().tacGoggles;
+    let fog = this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog : null;
+    if (!fog) {
+      fog = new THREE.FogExp2(this.baseFogColor.getHex(), this.baseFogDensity);
+      this.scene.fog = fog;
+    }
+
+    if (this.underwaterActive) {
+      const liquidColor =
+        this.underwaterKind === "lava"
+          ? this.lavaFogColor
+          : this.underwaterKind === "slime"
+            ? this.slimeFogColor
+            : this.waterFogColor;
+      const liquidDensity =
+        this.underwaterKind === "lava"
+          ? 0.09
+          : this.underwaterKind === "slime"
+            ? 0.075
+            : 0.068;
+      const liquidBgDim =
+        this.underwaterKind === "lava"
+          ? 0.22
+          : this.underwaterKind === "slime"
+            ? 0.28
+            : 0.3;
+
+      fog.color.copy(liquidColor);
+      if (tac > 0.001) {
+        fog.color.lerp(this.nvgFogColor, tac * 0.45);
+      }
+      fog.density = liquidDensity;
+      this.scene.backgroundIntensity = liquidBgDim * THREE.MathUtils.lerp(1.0, 0.55, tac);
+    } else {
+      fog.color.copy(this.baseFogColor);
+      if (tac > 0.001) {
+        fog.color.lerp(this.nvgFogColor, tac * 0.85);
+      }
+      fog.density = this.baseFogDensity;
+      this.scene.backgroundIntensity = THREE.MathUtils.lerp(1.0, 0.25, tac);
     }
   }
 
@@ -484,8 +578,8 @@ export class RenderEngine {
       shadowCam.bottom = -halfExtent;
       shadowCam.near = 2;
       shadowCam.far = farPlane;
-      this.sunLight.shadow.bias = -0.00045;
-      this.sunLight.shadow.normalBias = 0.028;
+      this.sunLight.shadow.bias = -0.0004;
+      this.sunLight.shadow.normalBias = 0.035;
       shadowCam.updateProjectionMatrix();
       this.updateSunLightPlacement();
       return;
@@ -531,8 +625,8 @@ export class RenderEngine {
     shadowCam.bottom = -halfExtent;
     shadowCam.near = nearPlane;
     shadowCam.far = farPlane;
-    this.sunLight.shadow.bias = -0.0006;
-    this.sunLight.shadow.normalBias = 0.05;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.035;
     shadowCam.updateProjectionMatrix();
     this.updateSunLightPlacement();
   }

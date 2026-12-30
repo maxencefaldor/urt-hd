@@ -1,5 +1,5 @@
 use crate::arena::{build_calibration_arena, ArenaDefinition};
-use crate::collision::CollisionWorld;
+use crate::collision::{CollisionWorld, LiquidVolume, PushTrigger};
 use crate::combat::{
     build_calibration_bots, detonate_explosive, BotEntity, HitZone, ImpactDecal, KillFeedEntry,
     Projectile, ProjectileKind, SmokeCloud, TracerSegment, BANDAGE_TICKS_MEDKIT,
@@ -69,8 +69,9 @@ pub struct GameWorld {
     pub kill_feed: Vec<KillFeedEntry>,
     pub events: Vec<SimEvent>,
 
-    // Jump Mode checkpoint, native BSP teleporters & timer
+    // Jump Mode checkpoint, native BSP teleporters, push jump-pads & timer
     pub teleporters: Vec<TeleporterVolume>,
+    pub push_triggers: Vec<PushTrigger>,
     pub noclip: bool,
     pub god_mode: bool,
     pub checkpoint: Option<JumpCheckpoint>,
@@ -127,6 +128,7 @@ impl GameWorld {
             kill_feed: Vec::new(),
             events: Vec::new(),
             teleporters: Vec::new(),
+            push_triggers: Vec::new(),
             noclip: false,
             god_mode: false,
             checkpoint: None,
@@ -497,6 +499,14 @@ impl GameWorld {
         self.teleporters = teleporters;
     }
 
+    pub fn set_liquid_volumes(&mut self, liquid_volumes: Vec<LiquidVolume>) {
+        self.world.set_liquid_volumes(liquid_volumes);
+    }
+
+    pub fn set_push_triggers(&mut self, push_triggers: Vec<PushTrigger>) {
+        self.push_triggers = push_triggers;
+    }
+
     pub fn set_noclip(&mut self, enabled: bool) {
         if self.noclip == enabled {
             return;
@@ -536,6 +546,7 @@ impl GameWorld {
                 &mut self.events,
             );
             self.check_teleporters();
+            self.check_push_triggers();
         }
 
         if self.god_mode {
@@ -638,6 +649,34 @@ impl GameWorld {
                 self.player.wall_jump_cooldown = 0;
                 self.player.landing_slow_ticks = 0;
                 self.player.tracking_jump = false;
+                self.player.waterjump_time_ms = 0;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn check_push_triggers(&mut self) -> bool {
+        if self.push_triggers.is_empty() {
+            return false;
+        }
+        let player_aabb = Aabb::new(
+            self.player.pos.add(self.cfg.hull_mins),
+            self.player.pos.add(self.player.current_hull_maxs(&self.cfg)),
+        );
+        for trigger in &self.push_triggers {
+            if player_aabb.intersects(trigger.bounds) {
+                self.player.vel = trigger.launch_vel;
+                self.player.horizontal_speed = trigger.launch_vel.length_2d();
+                self.player.on_ground = false;
+                self.player.has_ground_plane = false;
+                self.player.has_ground_entity = false;
+                self.player.mode = MovementMode::Airborne;
+                self.player.jump_held = false;
+                self.player.jump_queue_remaining = 0;
+                self.player.wall_jumps_used = 0;
+                self.player.wall_jump_cooldown = 0;
+                self.player.waterjump_time_ms = 0;
                 return true;
             }
         }
@@ -2115,6 +2154,37 @@ mod tests {
             gw.player.pos.x > 120.0,
             "noclip must pass straight through solid wall, got x={:.1}",
             gw.player.pos.x
+        );
+    }
+
+    #[test]
+    fn push_trigger_launches_player_ballistically_and_clears_ground_state() {
+        let mut gw = GameWorld::with_arena_and_config(flat_arena(), PhysicsConfig::urt_jump_mode());
+        gw.set_push_triggers(vec![PushTrigger {
+            bounds: Aabb::new(Vec3::new(60.0, -48.0, 0.0), Vec3::new(120.0, 48.0, 32.0)),
+            launch_vel: Vec3::new(150.0, 0.0, 900.0),
+        }]);
+
+        let mut launched = false;
+        let mut max_z = gw.player.pos.z;
+        for tick in 1..=160 {
+            gw.step_tick(&PlayerInput {
+                tick,
+                forward: if launched { 0.0 } else { 1.0 },
+                buttons: if launched { 0 } else { buttons::SPRINT },
+                ..Default::default()
+            });
+            if !launched && gw.player.vel.z > 800.0 {
+                launched = true;
+                assert!(!gw.player.on_ground);
+                assert!(!gw.player.jump_held);
+            }
+            max_z = max_z.max(gw.player.pos.z);
+        }
+        assert!(launched, "player walking into PushTrigger must launch");
+        assert!(
+            max_z > 450.0,
+            "900 QU/s vertical push pad should lift player > 450 QU, got max_z={max_z:.1}"
         );
     }
 }

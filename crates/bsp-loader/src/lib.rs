@@ -5,14 +5,16 @@ pub mod pk3;
 
 pub use ibsp::{
     parse_entities, q3_contents, q3_surface, BspBrush, BspBrushSide, BspEntity, BspError, BspFace,
-    BspLoadOptions, BspLoadStats, BspMaterialMesh, BspModel, BspPlane, BspShader, BspSpawnPoint,
-    BspTeleporter, BspTriggerHurt, BspVertex, IbspFile, LoadedBspMap, LumpDirEntry,
-    DEFAULT_PATCH_SUBDIV, FACE_TYPE_FLARE, FACE_TYPE_MESH, FACE_TYPE_PATCH, FACE_TYPE_POLYGON,
-    HEADER_LUMPS, HEADER_SIZE, IBSP_MAGIC, IBSP_VERSION, LIGHTMAP_BYTES, LUMP_BRUSHES,
-    LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_FOGS, LUMP_LEAFBRUSHES, LUMP_LEAFS,
-    LUMP_LEAFSURFACES, LUMP_LIGHTGRID, LUMP_LIGHTMAPS, LUMP_MESHVERTS, LUMP_MODELS, LUMP_NODES,
-    LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, LUMP_VISIBILITY, Q3_UV_TO_METERS, QU_TO_METERS,
+    BspLiquidVolume, BspLoadOptions, BspLoadStats, BspMaterialMesh, BspModel, BspPlane,
+    BspPushTrigger, BspShader, BspSpawnPoint, BspTeleporter, BspTriggerHurt, BspVertex, IbspFile,
+    LoadedBspMap, LumpDirEntry, DEFAULT_PATCH_SUBDIV, FACE_TYPE_FLARE, FACE_TYPE_MESH,
+    FACE_TYPE_PATCH, FACE_TYPE_POLYGON, HEADER_LUMPS, HEADER_SIZE, IBSP_MAGIC, IBSP_VERSION,
+    LIGHTMAP_BYTES, LUMP_BRUSHES, LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_FOGS,
+    LUMP_LEAFBRUSHES, LUMP_LEAFS, LUMP_LEAFSURFACES, LUMP_LIGHTGRID, LUMP_LIGHTMAPS,
+    LUMP_MESHVERTS, LUMP_MODELS, LUMP_NODES, LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES,
+    LUMP_VISIBILITY, Q3_UV_TO_METERS, QU_TO_METERS,
 };
+pub use sim_core::LiquidKind;
 pub use lightmap::{
     color_shift_lighting_rgb, decode_base64, encode_base64, encode_rgb_png, PackedLightmapAtlas,
     HALF_TEXEL_INSET, LIGHTMAP_OVERBRIGHT_SHIFT, LIGHTMAP_PAGE_BYTES, LIGHTMAP_TILE_SIZE,

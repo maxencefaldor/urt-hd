@@ -2,7 +2,7 @@ use crate::collision::CollisionWorld;
 use crate::config::{PhysicsConfig, TICK_DT};
 use crate::events::SimEvent;
 use crate::input::{buttons, PlayerInput};
-use crate::math::{clip_velocity, flat_angle_vectors, Vec3};
+use crate::math::{angle_vectors, clip_velocity, flat_angle_vectors, Vec3};
 use crate::state::{surface_flags, MovementMode, PlayerState};
 
 const MAX_CLIP_PLANES: usize = 5;
@@ -56,6 +56,9 @@ pub fn pmove_step_with_events(
     if state.pm_time_ms > 0 {
         state.pm_time_ms = (state.pm_time_ms - 8).max(0);
     }
+    if state.waterjump_time_ms > 0 {
+        state.waterjump_time_ms = (state.waterjump_time_ms - 8).max(0);
+    }
 
     // Exact Q3 `PMF_JUMP_HELD`: cleared whenever Jump is released; set ONLY when a jump
     // or wall-jump actually fires (NOT blindly on mid-air press!).
@@ -68,6 +71,19 @@ pub fn pmove_step_with_events(
         state.jump_queue_remaining = cfg.jump_queue_ticks.max(1);
     } else if state.jump_queue_remaining > 0 {
         state.jump_queue_remaining -= 1;
+    }
+
+    // 0. Authentic Q3 / UrT 4.3.4 `PM_SetWaterLevel` (zero-cost fast exit on dry worlds)
+    set_water_level(state, world, cfg);
+    if state.water_level >= 2 {
+        state.wall_jumps_used = 0;
+        state.last_wall_normal = Vec3::ZERO;
+        state.wall_contact = false;
+        state.wall_contact_normal = Vec3::ZERO;
+        state.tracking_jump = false;
+        if state.mode == MovementMode::Powersliding || state.mode == MovementMode::LedgeGrab {
+            state.mode = MovementMode::Airborne;
+        }
     }
 
     // 1. Handle active Ledge-Grab / Mantle climb state (authentic UrT 4.3.4)
@@ -147,33 +163,45 @@ pub fn pmove_step_with_events(
     // 4. Urban Terror Sprint intent (computed from pre-tick stamina before movement)
     update_sprint_intent(state, input, cfg);
 
-    // 5. Check jump, wall-jump, or ledge-grab
+    // 5. Check jump, wall-jump, or ledge-grab (only when not swimming or water-jumping)
     let mut jumped_this_tick = false;
-    if state.on_ground {
-        if state.jump_queue_remaining > 0 || (cfg.auto_hop_on_hold && jump_pressed) {
-            perform_ground_jump(state, cfg, events);
-            jumped_this_tick = true;
-        }
-    } else {
-        // Airborne: keep UrT 3-chain wall-jump on fresh jump press so holding Space
-        // while strafing past a wall never accidentally wastes a wall-jump.
-        if fresh_jump && try_wall_jump(state, input, world, cfg, events) {
-            jumped_this_tick = true;
-        } else if cfg.ledge_grab_enabled && try_start_ledge_grab(state, input, world, cfg, events) {
-            step_ledge_grab(state, world, cfg, dt);
-            if cfg.snap_velocity_q3 {
-                state.vel = state.vel.snap_q3();
+    if state.water_level < 2 && state.waterjump_time_ms == 0 {
+        if state.on_ground {
+            if state.jump_queue_remaining > 0 || (cfg.auto_hop_on_hold && jump_pressed) {
+                perform_ground_jump(state, cfg, events);
+                jumped_this_tick = true;
             }
-            update_view_height(state, cfg, dt);
-            update_telemetry(state, input, cfg, dt);
-            return;
+        } else {
+            // Airborne: keep UrT 3-chain wall-jump on fresh jump press so holding Space
+            // while strafing past a wall never accidentally wastes a wall-jump.
+            if fresh_jump && try_wall_jump(state, input, world, cfg, events) {
+                jumped_this_tick = true;
+            } else if cfg.ledge_grab_enabled && try_start_ledge_grab(state, input, world, cfg, events)
+            {
+                step_ledge_grab(state, world, cfg, dt);
+                if cfg.snap_velocity_q3 {
+                    state.vel = state.vel.snap_q3();
+                }
+                update_view_height(state, cfg, dt);
+                update_telemetry(state, input, cfg, dt);
+                return;
+            }
         }
     }
 
-    // 6. Execute movement regime (Powerslide / Walk / Air)
+    // 6. Execute movement regime (WaterJump / Water / Powerslide / Walk / Air)
     let on_ground_before_move = state.on_ground;
     let vz_before_move = state.vel.z;
-    if state.mode == MovementMode::Powersliding && state.on_ground && !jumped_this_tick {
+    let in_water_move = state.waterjump_time_ms > 0 || state.water_level >= 2;
+    if state.waterjump_time_ms > 0 {
+        water_jump_move(state, world, cfg, dt);
+    } else if state.water_level >= 2 {
+        if try_water_jump(state, input, world, cfg, events) {
+            water_jump_move(state, world, cfg, dt);
+        } else {
+            water_move(state, input, world, cfg, dt);
+        }
+    } else if state.mode == MovementMode::Powersliding && state.on_ground && !jumped_this_tick {
         powerslide_move(state, input, world, cfg, dt);
     } else if state.on_ground && !jumped_this_tick {
         walk_move(state, input, world, cfg, dt);
@@ -181,7 +209,19 @@ pub fn pmove_step_with_events(
         air_move(state, input, world, cfg, dt);
     }
 
-    // 7. Re-validate ground contact after displacement & detect air-to-ground touchdown on this tick
+    // 7. Refresh water level & re-validate ground contact after displacement
+    set_water_level(state, world, cfg);
+    if state.water_level >= 2 {
+        state.wall_jumps_used = 0;
+        state.last_wall_normal = Vec3::ZERO;
+        state.wall_contact = false;
+        state.wall_contact_normal = Vec3::ZERO;
+        state.tracking_jump = false;
+    }
+    if state.waterjump_time_ms > 0 && (state.vel.z < 0.0 || state.water_level == 0) {
+        state.waterjump_time_ms = 0;
+    }
+
     if !jumped_this_tick {
         let had_ground_entity_before = state.has_ground_entity;
         ground_trace(state, world, cfg);
@@ -190,7 +230,10 @@ pub fn pmove_step_with_events(
             state.last_wall_normal = Vec3::ZERO;
             state.wall_contact = false;
             state.wall_contact_normal = Vec3::ZERO;
-            if !on_ground_before_move {
+            if state.waterjump_time_ms > 0 {
+                state.waterjump_time_ms = 0;
+            }
+            if !on_ground_before_move && !in_water_move && state.water_level < 2 {
                 let impact_speed = (-(vz_before_move - cfg.gravity * dt * 0.5)).max(0.0);
                 handle_landing(state, impact_speed, !had_ground_entity_before, cfg, events);
                 // Allow landing straight into a powerslide when holding crouch at high speed
@@ -208,7 +251,7 @@ pub fn pmove_step_with_events(
     }
 
     // Update stamina drain/regen on grounded ticks using post-move velocity
-    if on_ground_before_move && !jumped_this_tick {
+    if on_ground_before_move && !jumped_this_tick && !in_water_move {
         update_stamina_post_move(state, input, cfg, dt, pre_snap_speed_2d);
     } else if cfg.infinite_stamina {
         state.stamina = state.effective_max_stamina(cfg);
@@ -222,7 +265,7 @@ pub fn pmove_step_with_events(
         && state.mode != MovementMode::LedgeGrab
         && state.mode != MovementMode::Ladder
     {
-        state.mode = if state.on_ground {
+        state.mode = if state.on_ground && state.water_level < 2 {
             MovementMode::Grounded
         } else {
             MovementMode::Airborne
@@ -231,8 +274,9 @@ pub fn pmove_step_with_events(
 
     update_telemetry(state, input, cfg, dt);
 
-    // Footstep cadence events (silent when walking or crouched, matching authentic UrT)
+    // Footstep cadence events (silent when walking, crouched, or swimming, matching authentic UrT)
     if state.on_ground
+        && state.water_level < 2
         && state.mode == MovementMode::Grounded
         && !state.is_crouched
         && !input.has_button(buttons::WALK)
@@ -268,6 +312,12 @@ fn handle_landing(
             speed: impact_speed,
             material: state.ground_material_id.clone(),
         });
+    }
+
+    // Splashing into deep water cleanly cancels fall damage & leg wounds.
+    if state.water_level >= 2 {
+        state.tracking_jump = false;
+        return;
     }
 
     // Authentic Q3/UrT 4.3.4 `PM_CrashLand`: only executes when `groundEntityNum` was `ENTITYNUM_NONE`
@@ -393,6 +443,20 @@ fn update_duck_and_powerslide(
     let crouch_held = input.has_button(buttons::CROUCH);
     let horiz_speed = state.vel.length_2d();
 
+    // While swimming (water_level >= 2), CROUCH dives downward without charging ground crouch stamina.
+    if state.water_level >= 2 {
+        if state.mode == MovementMode::Powersliding {
+            state.mode = MovementMode::Airborne;
+        }
+        if !crouch_held && state.is_crouched {
+            let tr = world.box_trace(state.pos, state.pos, cfg.hull_mins, cfg.stand_hull_maxs);
+            if !tr.start_solid && !tr.all_solid {
+                state.is_crouched = false;
+            }
+        }
+        return;
+    }
+
     if crouch_held {
         if !state.is_crouched {
             if !state.has_ground_entity {
@@ -459,6 +523,10 @@ fn update_duck_and_powerslide(
 }
 
 fn update_sprint_intent(state: &mut PlayerState, input: &PlayerInput, cfg: &PhysicsConfig) {
+    if state.water_level >= 2 {
+        state.is_sprinting = false;
+        return;
+    }
     // Authentic UrT 4.3.4 sprint activates on pure forward input; on ground crouch blocks sprint,
     // while in mid-air sprint (340 QU/s air wishspeed) remains active even while crouched!
     let pure_forward = input.forward > 0.01 && input.right.abs() < 0.01;
@@ -1206,6 +1274,197 @@ fn compute_ground_wish_q3(
     (wish_dir, wish_speed)
 }
 
+/// Authentic Quake III / Urban Terror 4.3.4 `PM_SetWaterLevel`.
+/// Classifies player submersion against `CollisionWorld::liquid_volumes()`:
+/// - `0`: dry
+/// - `1`: feet submerged (`origin.z + mins.z + 1`)
+/// - `2`: waist submerged (`origin.z + mins.z + (view_height - mins.z) * 0.5`) — swimming active
+/// - `3`: eyes submerged (`origin.z + view_height`)
+fn set_water_level(state: &mut PlayerState, world: &CollisionWorld, cfg: &PhysicsConfig) {
+    if world.liquid_volumes().is_empty() {
+        state.water_level = 0;
+        state.water_type = 0;
+        return;
+    }
+
+    let feet_pt = Vec3::new(state.pos.x, state.pos.y, state.pos.z + cfg.hull_mins.z + 1.0);
+    let Some(feet_kind) = world.point_contents(feet_pt) else {
+        state.water_level = 0;
+        state.water_type = 0;
+        return;
+    };
+
+    let mut level = 1u8;
+    let mut wtype = feet_kind.to_water_type();
+
+    let sample1 = state.view_height - cfg.hull_mins.z;
+    let sample2 = sample1 * 0.5;
+
+    let waist_pt = Vec3::new(
+        state.pos.x,
+        state.pos.y,
+        state.pos.z + cfg.hull_mins.z + sample2,
+    );
+    if let Some(waist_kind) = world.point_contents(waist_pt) {
+        level = 2;
+        wtype = wtype.max(waist_kind.to_water_type());
+
+        let eye_pt = Vec3::new(
+            state.pos.x,
+            state.pos.y,
+            state.pos.z + cfg.hull_mins.z + sample1,
+        );
+        if let Some(eye_kind) = world.point_contents(eye_pt) {
+            level = 3;
+            wtype = wtype.max(eye_kind.to_water_type());
+        }
+    }
+
+    state.water_level = level;
+    state.water_type = wtype;
+}
+
+/// Exact Quake III / UrT 4.3.4 3D water friction: `drop = speed * water_friction * water_level * dt`.
+fn apply_water_friction(state: &mut PlayerState, cfg: &PhysicsConfig, dt: f32) {
+    if state.water_level == 0 {
+        return;
+    }
+    let speed = state.vel.length();
+    if speed < 1.0 {
+        state.vel = Vec3::ZERO;
+        return;
+    }
+    let drop = speed * cfg.water_friction * (state.water_level as f32) * dt;
+    let new_speed = (speed - drop).max(0.0);
+    state.vel = state.vel.mul(new_speed / speed);
+}
+
+/// Authentic Quake III / UrT 4.3.4 `PM_CheckWaterJump`:
+/// When swimming at the surface (`water_level == 2`) and pressing horizontally into a solid ledge
+/// that has clear open air above it, launches the player up and forward onto the deck lip.
+fn try_water_jump(
+    state: &mut PlayerState,
+    input: &PlayerInput,
+    world: &CollisionWorld,
+    cfg: &PhysicsConfig,
+    events: &mut Vec<SimEvent>,
+) -> bool {
+    if state.water_level != 2 || state.waterjump_time_ms > 0 {
+        return false;
+    }
+    let (wish_dir, wish_scale) = compute_wish_dir(input);
+    if wish_scale < 0.1 {
+        return false;
+    }
+    let flat_dir = wish_dir.normalize_2d_or_zero();
+    if flat_dir.length_2d_sq() < 0.5 {
+        return false;
+    }
+
+    // Check for a solid vertical wall directly ahead just above origin
+    let low_start = Vec3::new(state.pos.x, state.pos.y, state.pos.z + 4.0);
+    let low_end = low_start.add(flat_dir.mul(30.0));
+    let low_tr = world.ray_trace(low_start, low_end);
+    if low_tr.fraction >= 1.0
+        || low_tr.plane_normal.z.abs() > 0.15
+        || flat_dir.dot(low_tr.plane_normal) > -0.35
+    {
+        return false;
+    }
+
+    // Verify open space above the ledge (waist-to-eye clearance above surface)
+    let high_start = Vec3::new(state.pos.x, state.pos.y, state.pos.z + 40.0);
+    let high_end = high_start.add(flat_dir.mul(30.0));
+    let high_tr = world.ray_trace(high_start, high_end);
+    if high_tr.fraction < 1.0 || high_tr.start_solid {
+        return false;
+    }
+
+    // Vault up and over the lip cleanly (matches real UrT 4.3.4: 200 QU/s forward, 350 QU/s up, 2000ms cap)
+    state.vel.x = flat_dir.x * cfg.water_jump_forward_vel;
+    state.vel.y = flat_dir.y * cfg.water_jump_forward_vel;
+    state.vel.z = cfg.water_jump_up_vel;
+    state.waterjump_time_ms = 2000;
+    state.on_ground = false;
+    state.has_ground_plane = false;
+    state.has_ground_entity = false;
+    state.ground_normal = Vec3::ZERO;
+    state.mode = MovementMode::Airborne;
+    state.jump_held = true;
+    state.jump_queue_remaining = 0;
+    state.just_jumped = true;
+    events.push(SimEvent::Jump);
+    true
+}
+
+/// Authentic Quake III / UrT 4.3.4 `PM_WaterJumpMove`:
+/// Ballistic ledge-exit step that preserves horizontal launch velocity against the pool rim
+/// (`waterjump_time_ms > 0`) until feet clear the lip and step cleanly onto dry ground.
+fn water_jump_move(
+    state: &mut PlayerState,
+    world: &CollisionWorld,
+    cfg: &PhysicsConfig,
+    dt: f32,
+) {
+    step_slide_move(state, world, cfg, dt, true);
+}
+
+/// Authentic Quake III / Urban Terror 4.3.4 `PM_WaterMove`:
+/// Full 3D pitch-directed swimming (`angle_vectors(yaw, pitch)`), vertical Space (+Z) / Crouch (-Z)
+/// propulsion, gentle `-60 QU/s` idle sink, exact `water_friction = 1.0 * water_level`,
+/// `water_accelerate = 4.0`, and `swim_scale = 0.50` (`110.0 QU/s` max swim speed).
+fn water_move(
+    state: &mut PlayerState,
+    input: &PlayerInput,
+    world: &CollisionWorld,
+    cfg: &PhysicsConfig,
+    dt: f32,
+) {
+    apply_water_friction(state, cfg, dt);
+
+    let (fwd_3d, right_3d, _) = angle_vectors(input.yaw, state.pitch);
+    let fmove = input.forward.clamp(-1.0, 1.0);
+    let rmove = input.right.clamp(-1.0, 1.0);
+    let umove = if input.has_button(buttons::JUMP) {
+        1.0_f32
+    } else if input.has_button(buttons::CROUCH) {
+        -1.0_f32
+    } else {
+        0.0_f32
+    };
+
+    let max_swim_speed = cfg.run_speed * cfg.swim_scale;
+    let has_input = fmove.abs() > 1e-4 || rmove.abs() > 1e-4 || umove.abs() > 1e-4;
+
+    let (wish_dir, wish_speed) = if !has_input {
+        // Authentic UrT 4.3.4 idle sink towards bottom (-60 QU/s)
+        (Vec3::new(0.0, 0.0, -1.0), cfg.water_sink_speed)
+    } else {
+        let mut wish_vel = fwd_3d.mul(fmove).add(right_3d.mul(rmove));
+        wish_vel.z += umove;
+        let len = wish_vel.length();
+        if len > 1e-6 {
+            (wish_vel.mul(1.0 / len), max_swim_speed)
+        } else {
+            (Vec3::ZERO, 0.0)
+        }
+    };
+
+    accelerate(&mut state.vel, wish_dir, wish_speed, cfg.water_accelerate, dt);
+
+    // Slide smoothly along sloped pool bottoms without snagging
+    if state.has_ground_plane && state.vel.dot(state.ground_normal) < 0.0 {
+        let speed = state.vel.length();
+        state.vel = clip_velocity(state.vel, state.ground_normal, cfg.overclip);
+        let clipped_len = state.vel.length();
+        if clipped_len > 1e-6 {
+            state.vel = state.vel.mul(speed / clipped_len);
+        }
+    }
+
+    step_slide_move(state, world, cfg, dt, false);
+}
+
 fn walk_move(
     state: &mut PlayerState,
     input: &PlayerInput,
@@ -1214,15 +1473,24 @@ fn walk_move(
     dt: f32,
 ) {
     let is_slick = (state.ground_surface_flags & surface_flags::SLICK) != 0;
-    let fric = if is_slick {
+    let mut fric = if is_slick {
         cfg.slick_friction
     } else {
         cfg.friction
     };
+    if state.water_level > 0 {
+        fric += cfg.water_friction * (state.water_level as f32);
+    }
 
     apply_friction(state, fric, cfg, dt);
 
-    let (wish_dir, wish_speed) = compute_ground_wish_q3(state, input, cfg);
+    let (wish_dir, mut wish_speed) = compute_ground_wish_q3(state, input, cfg);
+    if state.water_level > 0 {
+        // Authentic Q3 / UrT 4.3.4 wading speed scale (`water_level == 1` -> 5/6 * 220 = 183.33 QU/s)
+        let water_frac = (state.water_level as f32) / 3.0;
+        let water_scale = 1.0 - (1.0 - cfg.swim_scale) * water_frac;
+        wish_speed = wish_speed.min(cfg.run_speed * water_scale);
+    }
 
     // Authentic UrT 4.3.4 ground acceleration: scales to `sprint_ground_accelerate` (4.05 = 0.81 * 5.0)
     // whenever `wish_speed > cfg.run_speed` (both full/tapered sprint AND Q3 f32 wishspeed > 220.0).
@@ -1324,6 +1592,9 @@ fn air_move(
     cfg: &PhysicsConfig,
     dt: f32,
 ) {
+    if state.water_level > 0 {
+        apply_water_friction(state, cfg, dt);
+    }
     // Exact Quake III / UrT 4.3.4 `PM_AirMove` using quantized Q3 `AngleVectors` + `PM_CmdScale`
     let (fwd_raw, right_raw) = q3_angle_vectors_flat(input, cfg);
     let (fwd, _) = q3_vector_normalize(fwd_raw);
@@ -1537,8 +1808,8 @@ fn slide_move(
     }
 
     // Exact Q3 `bg_slidemove.c` line 236: restore `primal_vel` (with `end_vel.z` when gravity)
-    // during `pm_time` (`PMF_TIME_LAND` 250ms window after landing).
-    if state.pm_time_ms > 0 {
+    // during `pm_time` (`PMF_TIME_LAND` 250ms window after landing or `PMF_TIME_WATERJUMP`).
+    if state.pm_time_ms > 0 || state.waterjump_time_ms > 0 {
         state.vel = primal_vel;
     } else if !gravity && state.vel.dot(primal_vel) <= 0.0 {
         // Prevent tiny backward bounce in acute corners
@@ -2331,6 +2602,189 @@ mod tests {
             (max_z_ex - z_ex0 - 27.1496).abs() < 0.05,
             "expected exhausted jump rise ~27.15 QU, got {:.4}",
             max_z_ex - z_ex0
+        );
+    }
+
+    #[test]
+    fn water_physics_thresholds_swim_3d_pitch_splash_and_water_jump_out() {
+        use crate::collision::{LiquidKind, LiquidVolume};
+
+        let cfg = PhysicsConfig::urt_authentic();
+        // Pool: X=[-256..256], Y=[-256..256], Z=[-256..0] water.
+        // Pool floor at Z=-256.
+        // +X deck at X=[256..512], top Z=+16 (lip +16 QU above water surface Z=0).
+        // -X deck at X=[-512..-256], top Z=0 (flush lip).
+        let world = CollisionWorld::with_liquids(
+            vec![
+                ConvexBrush::from_box(
+                    1,
+                    Vec3::new(-512.0, -512.0, -320.0),
+                    Vec3::new(512.0, 512.0, -256.0),
+                    "concrete/floor_grid",
+                    surface_flags::NONE,
+                    None,
+                ),
+                ConvexBrush::from_box(
+                    2,
+                    Vec3::new(256.0, -256.0, -256.0),
+                    Vec3::new(512.0, 256.0, 16.0),
+                    "concrete/platform_clean",
+                    surface_flags::NONE,
+                    None,
+                ),
+                ConvexBrush::from_box(
+                    3,
+                    Vec3::new(-512.0, -256.0, -256.0),
+                    Vec3::new(-256.0, 256.0, 0.0),
+                    "concrete/platform_clean",
+                    surface_flags::NONE,
+                    None,
+                ),
+            ],
+            vec![LiquidVolume::from_box(
+                LiquidKind::Water,
+                Vec3::new(-256.0, -256.0, -256.0),
+                Vec3::new(256.0, 256.0, 0.0),
+            )],
+        );
+
+        // 1. Waterlevel thresholds (dry=0, feet=1, waist=2, eyes=3)
+        let mut st = PlayerState::spawn(Vec3::new(0.0, 0.0, 40.0), 0.0, &cfg);
+        set_water_level(&mut st, &world, &cfg);
+        assert_eq!((st.water_level, st.water_type), (0, 0));
+
+        st.pos.z = 10.0; // feet=-13 (<0), waist=+17 (>0)
+        set_water_level(&mut st, &world, &cfg);
+        assert_eq!((st.water_level, st.water_type), (1, 1));
+
+        st.pos.z = -12.0; // waist=-5 (<0), eyes=+26 (>0)
+        set_water_level(&mut st, &world, &cfg);
+        assert_eq!((st.water_level, st.water_type), (2, 1));
+
+        st.pos.z = -60.0; // eyes=-22 (<0)
+        set_water_level(&mut st, &world, &cfg);
+        assert_eq!((st.water_level, st.water_type), (3, 1));
+
+        // 2. Idle sink converges cleanly to exact UrT 4.3.4 -60.0 QU/s
+        let mut sink_st = PlayerState::spawn(Vec3::new(0.0, 0.0, -100.0), 0.0, &cfg);
+        for _ in 0..150 {
+            pmove_step(&mut sink_st, &PlayerInput::default(), &world, &cfg);
+        }
+        assert_eq!(sink_st.water_level, 3);
+        assert!(
+            (sink_st.vel.z - (-60.0)).abs() <= 1.0,
+            "idle water sink speed must be -60.0 QU/s, got {}",
+            sink_st.vel.z
+        );
+
+        // 3. Swim straight UP (+Space -> +110.0 QU/s) and straight DOWN (+Crouch -> -110.0 QU/s, 0 stamina cost)
+        let mut swim_st = PlayerState::spawn(Vec3::new(0.0, 0.0, -200.0), 0.0, &cfg);
+        let up_in = PlayerInput {
+            buttons: buttons::JUMP,
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            pmove_step(&mut swim_st, &up_in, &world, &cfg);
+        }
+        assert!(
+            (swim_st.vel.z - 110.0).abs() <= 1.0,
+            "swim-up terminal speed must be 110.0 QU/s, got {}",
+            swim_st.vel.z
+        );
+        assert_eq!(swim_st.stamina, cfg.stamina_max);
+
+        let dn_in = PlayerInput {
+            buttons: buttons::CROUCH,
+            ..Default::default()
+        };
+        for _ in 0..140 {
+            pmove_step(&mut swim_st, &dn_in, &world, &cfg);
+        }
+        assert!(
+            (swim_st.vel.z - (-110.0)).abs() <= 1.0,
+            "swim-down terminal speed must be -110.0 QU/s, got {}",
+            swim_st.vel.z
+        );
+        assert_eq!(swim_st.stamina, cfg.stamina_max, "swimming down must not charge crouch stamina");
+
+        // 4. 3D pitch-directed swimming (looking up +45° climbs, looking down -45° dives)
+        let mut pitch_st = PlayerState::spawn(Vec3::new(-100.0, 0.0, -140.0), 0.0, &cfg);
+        let z_before_up = pitch_st.pos.z;
+        for _ in 0..80 {
+            pmove_step(
+                &mut pitch_st,
+                &PlayerInput {
+                    forward: 1.0,
+                    yaw: 0.0,
+                    pitch: std::f32::consts::FRAC_PI_4,
+                    ..Default::default()
+                },
+                &world,
+                &cfg,
+            );
+        }
+        assert!(
+            pitch_st.pos.z > z_before_up + 30.0 && pitch_st.vel.z > 65.0 && pitch_st.vel.x > 65.0,
+            "looking up +45° while holding W must swim up-forward, pos={:?} vel={:?}",
+            pitch_st.pos,
+            pitch_st.vel
+        );
+
+        let z_before_dn = pitch_st.pos.z;
+        for _ in 0..110 {
+            pmove_step(
+                &mut pitch_st,
+                &PlayerInput {
+                    forward: 1.0,
+                    yaw: 0.0,
+                    pitch: -std::f32::consts::FRAC_PI_4,
+                    ..Default::default()
+                },
+                &world,
+                &cfg,
+            );
+        }
+        assert!(
+            pitch_st.pos.z < z_before_dn - 30.0 && pitch_st.vel.z < -65.0,
+            "looking down -45° while holding W must swim down-forward, pos={:?} vel={:?}",
+            pitch_st.pos,
+            pitch_st.vel
+        );
+
+        // 5. High-speed splash into water cancels fall damage and resets wall_jumps_used
+        let mut splash_st = PlayerState::spawn(Vec3::new(0.0, 0.0, 120.0), 0.0, &cfg);
+        splash_st.vel = Vec3::new(0.0, 0.0, -900.0);
+        splash_st.wall_jumps_used = 3;
+        for _ in 0..160 {
+            pmove_step(&mut splash_st, &PlayerInput::default(), &world, &cfg);
+        }
+        assert_eq!(splash_st.health, 100.0, "splashing into water must deal 0 fall damage");
+        assert_eq!(splash_st.bleed_stacks, 0);
+        assert_eq!(splash_st.wall_jumps_used, 0, "entering water must reset wall_jumps_used");
+        assert!(splash_st.vel.z > -150.0, "water friction must damp high fall velocity");
+
+        // 6. PM_CheckWaterJump vaults player cleanly onto +16 QU ledge at X=256
+        let mut wj_st = PlayerState::spawn(Vec3::new(220.0, 0.0, -35.0), 0.0, &cfg);
+        let swim_out_in = PlayerInput {
+            forward: 1.0,
+            yaw: 0.0,
+            buttons: buttons::JUMP,
+            ..Default::default()
+        };
+        let mut climbed_onto_deck = false;
+        for _ in 0..220 {
+            pmove_step(&mut wj_st, &swim_out_in, &world, &cfg);
+            if wj_st.pos.x > 265.0 && wj_st.pos.z >= 39.0 && wj_st.water_level == 0 {
+                climbed_onto_deck = true;
+                break;
+            }
+        }
+        assert!(
+            climbed_onto_deck,
+            "PM_CheckWaterJump must vault player onto +16 QU ledge at X=256, pos={:?} vel={:?} wl={}",
+            wj_st.pos,
+            wj_st.vel,
+            wj_st.water_level
         );
     }
 }

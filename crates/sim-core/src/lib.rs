@@ -12,8 +12,8 @@ pub mod world_sim;
 
 pub use arena::{build_calibration_arena, ArenaDefinition};
 pub use collision::{
-    material_penetration_hardness, BrushRenderShape, CollisionWorld, ConvexBrush, PenetrationHit,
-    Plane, TraceResult,
+    material_penetration_hardness, BrushRenderShape, CollisionWorld, ConvexBrush, LiquidKind,
+    LiquidVolume, PenetrationHit, Plane, PushTrigger, TraceResult,
 };
 pub use combat::{
     apply_damage_to_player, build_calibration_bots, character_hitboxes, compute_locational_damage,

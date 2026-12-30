@@ -11,6 +11,7 @@ export { generateProceduralPbrSet, type GeneratedPbrTextureSet } from "./procedu
 export {
   MaterialRegistry,
   type ExternalTextureLoader,
+  type MaterialUpgradeListener,
   type PackChangeListener,
 } from "./registry.js";
 export {

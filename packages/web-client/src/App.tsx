@@ -45,6 +45,8 @@ const INITIAL_HUD: HudTelemetry = {
   actualStrafeDeg: 0,
   strafeEfficiency: 0,
   groundMaterial: "sandstone/abbey_stone",
+  waterLevel: 0,
+  waterType: 0,
   jumpTimerSecs: 0,
   hasCheckpoint: false,
 

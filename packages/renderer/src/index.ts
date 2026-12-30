@@ -9,6 +9,7 @@ export {
   type ArenaPointLightDto,
   type ArenaPointLightKind,
   type BspAabbDto,
+  type BspLiquidVolumeDto,
   type BspLoadStatsDto,
   type BspMaterialMeshDto,
   type BspSpawnPointDto,
@@ -46,6 +47,7 @@ export {
   RenderEngine,
   type LightingPresetWithHdri,
   type RenderEngineOptions,
+  type UnderwaterLiquidKind,
 } from "./engine.js";
 export {
   WeaponViewmodelRig,

@@ -292,26 +292,161 @@ impl BvhNode {
     }
 }
 
+/// Liquid volume classification extracted from Quake III / UrT BSP `CONTENTS_*` flags.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub enum LiquidKind {
+    Water,
+    Slime,
+    Lava,
+}
+
+impl LiquidKind {
+    /// Numeric water type code exposed to simulation & WASM snapshot (`1=water, 2=slime, 3=lava`).
+    #[inline]
+    pub const fn to_water_type(self) -> u8 {
+        match self {
+            LiquidKind::Water => 1,
+            LiquidKind::Slime => 2,
+            LiquidKind::Lava => 3,
+        }
+    }
+
+    /// Priority rank when multiple liquid volumes overlap (`Lava > Slime > Water`).
+    #[inline]
+    pub const fn priority(self) -> u8 {
+        self.to_water_type()
+    }
+}
+
+/// Non-solid convex liquid volume (`CONTENTS_WATER` / `CONTENTS_SLIME` / `CONTENTS_LAVA`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiquidVolume {
+    pub kind: LiquidKind,
+    pub bounds: Aabb,
+    pub planes: Vec<Plane>,
+}
+
+impl LiquidVolume {
+    /// Creates an axis-aligned box liquid volume.
+    pub fn from_box(kind: LiquidKind, min: Vec3, max: Vec3) -> Self {
+        let planes = vec![
+            Plane {
+                normal: Vec3::new(1.0, 0.0, 0.0),
+                dist: max.x,
+            },
+            Plane {
+                normal: Vec3::new(-1.0, 0.0, 0.0),
+                dist: -min.x,
+            },
+            Plane {
+                normal: Vec3::new(0.0, 1.0, 0.0),
+                dist: max.y,
+            },
+            Plane {
+                normal: Vec3::new(0.0, -1.0, 0.0),
+                dist: -min.y,
+            },
+            Plane {
+                normal: Vec3::new(0.0, 0.0, 1.0),
+                dist: max.z,
+            },
+            Plane {
+                normal: Vec3::new(0.0, 0.0, -1.0),
+                dist: -min.z,
+            },
+        ];
+        Self {
+            kind,
+            bounds: Aabb::new(min, max),
+            planes,
+        }
+    }
+
+    /// Exact convex half-space containment test (fast-culled by tight AABB).
+    #[inline]
+    pub fn contains_point(&self, p: Vec3) -> bool {
+        if p.x < self.bounds.min.x
+            || p.x > self.bounds.max.x
+            || p.y < self.bounds.min.y
+            || p.y > self.bounds.max.y
+            || p.z < self.bounds.min.z
+            || p.z > self.bounds.max.z
+        {
+            return false;
+        }
+        if self.planes.is_empty() {
+            return true;
+        }
+        self.planes
+            .iter()
+            .all(|pl| pl.normal.dot(p) <= pl.dist + 1e-3)
+    }
+}
+
+/// Native Quake III / Urban Terror `trigger_push` ballistic jump-pad volume.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushTrigger {
+    pub bounds: Aabb,
+    pub launch_vel: Vec3,
+}
+
 /// BVH-accelerated convex brush collision world shared identically by WASM client and server.
 #[derive(Clone, Debug)]
 pub struct CollisionWorld {
     brushes: Vec<ConvexBrush>,
     root: Option<BvhNode>,
+    liquid_volumes: Vec<LiquidVolume>,
 }
 
 impl CollisionWorld {
     pub fn new(brushes: Vec<ConvexBrush>) -> Self {
+        Self::with_liquids(brushes, Vec::new())
+    }
+
+    pub fn with_liquids(brushes: Vec<ConvexBrush>, liquid_volumes: Vec<LiquidVolume>) -> Self {
         let root = if brushes.is_empty() {
             None
         } else {
             let indices: Vec<usize> = (0..brushes.len()).collect();
             Some(BvhNode::build(&brushes, indices))
         };
-        Self { brushes, root }
+        Self {
+            brushes,
+            root,
+            liquid_volumes,
+        }
     }
 
     pub fn brushes(&self) -> &[ConvexBrush] {
         &self.brushes
+    }
+
+    pub fn liquid_volumes(&self) -> &[LiquidVolume] {
+        &self.liquid_volumes
+    }
+
+    pub fn set_liquid_volumes(&mut self, liquid_volumes: Vec<LiquidVolume>) {
+        self.liquid_volumes = liquid_volumes;
+    }
+
+    /// Queries liquid contents at world point `p` against all convex `liquid_volumes`
+    /// (AABB fast-culled, then exact half-space test). Returns `None` if dry.
+    #[inline]
+    pub fn point_contents(&self, p: Vec3) -> Option<LiquidKind> {
+        if self.liquid_volumes.is_empty() {
+            return None;
+        }
+        let mut best: Option<LiquidKind> = None;
+        for vol in &self.liquid_volumes {
+            if vol.contains_point(p) {
+                match best {
+                    None => best = Some(vol.kind),
+                    Some(prev) if vol.kind.priority() > prev.priority() => best = Some(vol.kind),
+                    _ => {}
+                }
+            }
+        }
+        best
     }
 
     /// Exact zero-extent ray trace against all convex brushes.

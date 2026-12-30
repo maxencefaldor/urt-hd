@@ -36,11 +36,14 @@ function modeMeta(
   crouched: boolean,
   sprinting: boolean,
   noclip: boolean,
+  waterLevel: number,
 ): {
   label: string;
   cls: string;
 } {
   if (noclip) return { label: "FREE-FLY", cls: "mode-badge noclip" };
+  if (waterLevel >= 3) return { label: "UNDERWATER", cls: "mode-badge underwater" };
+  if (waterLevel === 2) return { label: "SWIMMING", cls: "mode-badge swimming" };
   if (mode === 2) return { label: "POWERSLIDE", cls: "mode-badge powerslide" };
   if (mode === 3) return { label: "LEDGE-GRAB", cls: "mode-badge ledge" };
   if (mode === 4) return { label: "LADDER", cls: "mode-badge ledge" };
@@ -130,7 +133,16 @@ export const TacticalHud: Component<TacticalHudProps> = (props) => {
       props.hud.isCrouched,
       props.hud.isSprinting,
       props.hud.noclip,
+      props.hud.waterLevel,
     );
+
+  const isUnderwater = () => props.hud.waterLevel >= 3 && !props.hud.noclip;
+  const isSwimming = () => props.hud.waterLevel >= 2 && !props.hud.noclip;
+  const underwaterClass = () => {
+    if (props.hud.waterType === 3) return "underwater-overlay lava";
+    if (props.hud.waterType === 2) return "underwater-overlay slime";
+    return "underwater-overlay";
+  };
 
   const recentKills = () => props.hud.killFeed.slice(-5);
 
@@ -141,6 +153,11 @@ export const TacticalHud: Component<TacticalHudProps> = (props) => {
 
   return (
     <>
+      {/* Subtle Underwater / Liquid Immersion Vignette */}
+      <Show when={isUnderwater()}>
+        <div class={underwaterClass()} />
+      </Show>
+
       {/* Subtle Tac Goggles NVG / Thermal Screen Frame */}
       <Show when={props.hud.tacGogglesActive}>
         <div class="tac-goggles-overlay">
@@ -469,6 +486,10 @@ export const TacticalHud: Component<TacticalHudProps> = (props) => {
 
       {/* Center-Bottom Movement Cluster */}
       <div class="hud-bottom">
+        <Show when={isSwimming()}>
+          <div class="swim-hint-pill">SPACE: Swim Up · CROUCH: Dive</div>
+        </Show>
+
         <div class="speed-cluster">
           <div class="speed-main">
             <span

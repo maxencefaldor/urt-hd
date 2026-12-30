@@ -3,8 +3,9 @@ use sim_core::world_sim::TeleporterVolume;
 use sim_core::{
     all_weapon_specs, build_calibration_bots, weapon_spec, Aabb, ArenaDefinition, BotEntity,
     ConvexBrush, FireMode, GameWorld, GearItem, GrenadeType, ImpactDecal, KillFeedEntry,
-    MovementMode, PhysicsConfig, PlayerInput, Projectile, SmokeCloud, TracerSegment, Vec3,
-    WeaponId, WeaponRuntimeState, WeaponSpec, ALL_GEAR, TICK_DT, TICK_RATE,
+    LiquidKind, LiquidVolume, MovementMode, PhysicsConfig, Plane, PlayerInput, Projectile,
+    PushTrigger, SmokeCloud, TracerSegment, Vec3, WeaponId, WeaponRuntimeState, WeaponSpec,
+    ALL_GEAR, TICK_DT, TICK_RATE,
 };
 use wasm_bindgen::prelude::*;
 
@@ -22,6 +23,20 @@ struct BspTeleporterInputDto {
 }
 
 #[derive(Deserialize)]
+struct BspLiquidVolumeInputDto {
+    kind: LiquidKind,
+    bounds: Aabb,
+    #[serde(default)]
+    planes: Vec<Plane>,
+}
+
+#[derive(Deserialize)]
+struct BspPushTriggerInputDto {
+    bounds: Aabb,
+    launch_vel: Vec3,
+}
+
+#[derive(Deserialize)]
 struct BspMapInputDto {
     #[serde(default, alias = "name")]
     map_name: String,
@@ -30,6 +45,10 @@ struct BspMapInputDto {
     spawn_yaw: f32,
     #[serde(default, alias = "brushes")]
     collision_brushes: Vec<ConvexBrush>,
+    #[serde(default)]
+    liquid_volumes: Vec<BspLiquidVolumeInputDto>,
+    #[serde(default)]
+    push_triggers: Vec<BspPushTriggerInputDto>,
     #[serde(default)]
     teleporters: Vec<BspTeleporterInputDto>,
 }
@@ -217,12 +236,33 @@ impl SimWorld {
             }
         }
 
+        let liquid_volumes: Vec<LiquidVolume> = dto
+            .liquid_volumes
+            .into_iter()
+            .map(|lv| LiquidVolume {
+                kind: lv.kind,
+                bounds: lv.bounds,
+                planes: lv.planes,
+            })
+            .collect();
+
+        let push_triggers: Vec<PushTrigger> = dto
+            .push_triggers
+            .into_iter()
+            .map(|pt| PushTrigger {
+                bounds: pt.bounds,
+                launch_vel: pt.launch_vel,
+            })
+            .collect();
+
         let cfg = self.world.cfg.clone();
         let loadout = self.world.loadout.clone();
         let god_mode = self.world.god_mode;
         let mut next = GameWorld::with_arena_and_config(arena, cfg);
         next.loadout = loadout.clone();
         next.weapon_state = WeaponRuntimeState::from_loadout(&loadout);
+        next.set_liquid_volumes(liquid_volumes);
+        next.set_push_triggers(push_triggers);
         next.set_teleporters(teleporters);
         next.set_god_mode(god_mode);
         self.world = next;
@@ -353,10 +393,10 @@ impl SimWorld {
         self.world.step_tick(&input);
     }
 
-    /// Packs player movement, strafe telemetry, combat HUD, and Jump Mode state into a flat
-    /// 55-float buffer (zero JSON overhead on the 125Hz / 240Hz hot path).
+    /// Packs player movement, strafe telemetry, combat HUD, Jump Mode, and water state into a flat
+    /// 57-float buffer (zero JSON overhead on the 125Hz / 240Hz hot path).
     ///
-    /// Layout (55 floats):
+    /// Layout (57 floats; indices `0..=54` preserved identically):
     /// `[0..3]`   pos (x, y, z) in Quake Units (Z-up)
     /// `[3..6]`   vel (x, y, z) in QU/s
     /// `[6..8]`   yaw, pitch (radians)
@@ -407,6 +447,8 @@ impl SimWorld {
     /// `[52]`     has_checkpoint (0 or 1)
     /// `[53]`     silencer_active (0 or 1)
     /// `[54]`     laser_active (0 or 1)
+    /// `[55]`     water_level (0=dry, 1=feet, 2=waist/swim, 3=eyes submerged)
+    /// `[56]`     water_type (0=none, 1=water, 2=slime, 3=lava)
     pub fn snapshot_f32(&self) -> Vec<f32> {
         let p = &self.world.player;
         let ws = &self.world.weapon_state;
@@ -493,6 +535,9 @@ impl SimWorld {
             if self.world.checkpoint.is_some() { 1.0 } else { 0.0 },
             if ws.silencer_active { 1.0 } else { 0.0 },
             if ws.laser_active { 1.0 } else { 0.0 },
+            // Water submersion state [55..=56]
+            p.water_level as f32,
+            p.water_type as f32,
         ]
     }
 
@@ -551,6 +596,14 @@ impl SimWorld {
 
     pub fn teleporter_count(&self) -> u32 {
         self.world.teleporters.len() as u32
+    }
+
+    pub fn liquid_volume_count(&self) -> u32 {
+        self.world.world.liquid_volumes().len() as u32
+    }
+
+    pub fn push_trigger_count(&self) -> u32 {
+        self.world.push_triggers.len() as u32
     }
 
     pub fn config_json(&self) -> Result<String, JsValue> {
@@ -688,11 +741,11 @@ mod tests {
     use sim_core::buttons;
 
     #[test]
-    fn snapshot_has_55_floats_and_preserves_legacy_indices() {
+    fn snapshot_has_57_floats_and_preserves_legacy_indices() {
         let mut sim = SimWorld::new();
         sim.step(0.0, 0.0, 0.0, 0.0, 0);
         let snap = sim.snapshot_f32();
-        assert_eq!(snap.len(), 55);
+        assert_eq!(snap.len(), 57);
         assert_eq!(snap[27], 1.0); // tick
         assert_eq!(snap[28], 100.0); // health
         assert_eq!(snap[32], 0.0); // active_slot (Primary = LR300)
@@ -702,6 +755,8 @@ mod tests {
         assert_eq!(snap[44], 2.0); // default HE grenades
         assert_eq!(snap[45], 1.0); // default smoke grenades
         assert_eq!(snap[52], 0.0); // no checkpoint yet
+        assert_eq!(snap[55], 0.0); // dry water_level
+        assert_eq!(snap[56], 0.0); // no water_type
     }
 
     #[test]
@@ -853,5 +908,66 @@ mod tests {
         assert!(sim.snapshot_f32()[0] > x0 + 100.0);
         sim.set_noclip(false);
         assert!(!sim.is_noclip());
+    }
+
+    #[test]
+    fn load_bsp_map_json_loads_liquids_and_push_triggers_and_exposes_water_snapshot() {
+        let mut sim = SimWorld::new();
+        let pool_floor = ConvexBrush::from_box(
+            1,
+            Vec3::new(-512.0, -512.0, -320.0),
+            Vec3::new(512.0, 512.0, -256.0),
+            "concrete/floor_grid",
+            0,
+            None,
+        );
+        let water_vol = LiquidVolume::from_box(
+            LiquidKind::Water,
+            Vec3::new(-256.0, -256.0, -256.0),
+            Vec3::new(256.0, 256.0, 0.0),
+        );
+        let bsp_json = serde_json::json!({
+            "map_name": "water_and_push_test",
+            "spawn_pos": { "x": 0.0, "y": 0.0, "z": -120.0 },
+            "spawn_yaw": 0.0,
+            "collision_brushes": [pool_floor],
+            "liquid_volumes": [
+                {
+                    "kind": "Water",
+                    "contents": 32,
+                    "shader_name": "textures/bstjumps1_sfx/water",
+                    "bounds": water_vol.bounds,
+                    "planes": water_vol.planes
+                }
+            ],
+            "push_triggers": [
+                {
+                    "target": "pad_apex",
+                    "model_index": 1,
+                    "bounds": {
+                        "min": { "x": 300.0, "y": -64.0, "z": -256.0 },
+                        "max": { "x": 364.0, "y": 64.0, "z": -220.0 }
+                    },
+                    "launch_vel": { "x": 0.0, "y": 0.0, "z": 1000.0 }
+                }
+            ],
+            "teleporters": []
+        })
+        .to_string();
+
+        sim.load_bsp_map_json_inner(&bsp_json)
+            .expect("load_bsp_map_json with liquids & push triggers");
+        assert_eq!(sim.liquid_volume_count(), 1);
+        assert_eq!(sim.push_trigger_count(), 1);
+
+        // Swim upward inside the water volume and check snapshot indices [55]=water_level, [56]=water_type
+        for _ in 0..80 {
+            sim.step(0.0, 0.0, 0.0, 0.0, buttons::JUMP);
+        }
+        let snap = sim.snapshot_f32();
+        assert_eq!(snap.len(), 57);
+        assert_eq!(snap[55], 3.0, "eyes submerged must report water_level == 3");
+        assert_eq!(snap[56], 1.0, "Water volume must report water_type == 1");
+        assert!(snap[5] > 80.0, "holding JUMP underwater must swim upward, vz={}", snap[5]);
     }
 }

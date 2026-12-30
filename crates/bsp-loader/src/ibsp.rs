@@ -5,7 +5,8 @@ use crate::material::{
 };
 use serde::{Deserialize, Serialize};
 use sim_core::{
-    surface_flags, Aabb, BrushRenderShape, CollisionWorld, ConvexBrush, PhysicsConfig, Plane, Vec3,
+    surface_flags, Aabb, BrushRenderShape, CollisionWorld, ConvexBrush, LiquidKind, PhysicsConfig,
+    Plane, Vec3,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -22,8 +23,10 @@ pub const HEADER_SIZE: usize = 8 + HEADER_LUMPS * 8;
 pub const LIGHTMAP_BYTES: usize = 128 * 128 * 3;
 /// Exact scale bridge matching `@urt-hd/renderer/src/coords.ts` (`32 QU = 1.0 meter`).
 pub const QU_TO_METERS: f32 = 1.0 / 32.0;
-/// Default UV meters-per-tile multiplier converting normalized Q3 `st` to world-space meters.
-pub const Q3_UV_TO_METERS: f32 = 2.0;
+/// Metric UV scale factor (`1.0 UV unit = 1.0 physical meter`).
+pub const Q3_UV_TO_METERS: f32 = 1.0;
+/// Authentic Quake III / UrT gravity constant used for `trigger_push` ballistic launch calculation.
+const Q3_GRAVITY_QU: f32 = 800.0;
 /// Default quadratic Bezier patch tessellation level (`5×5` quads per 3×3 control sub-patch).
 pub const DEFAULT_PATCH_SUBDIV: usize = 5;
 
@@ -303,6 +306,25 @@ pub struct BspTriggerHurt {
     pub damage: i32,
 }
 
+/// Extracted convex non-solid liquid brush (`CONTENTS_WATER`, `CONTENTS_SLIME`, or `CONTENTS_LAVA`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BspLiquidVolume {
+    pub kind: LiquidKind,
+    pub contents: u32,
+    pub shader_name: String,
+    pub bounds: Aabb,
+    pub planes: Vec<Plane>,
+}
+
+/// Extracted `trigger_push` jump-pad volume paired with its Q3 `AimAtTarget` ballistic launch velocity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BspPushTrigger {
+    pub target: String,
+    pub model_index: usize,
+    pub bounds: Aabb,
+    pub launch_vel: Vec3,
+}
+
 /// Batched static render geometry for a `(semantic_material_id, shader_name)` pair.
 ///
 /// Positions and normals are pre-converted using the exact orientation-preserving
@@ -346,6 +368,10 @@ pub struct BspLoadStats {
     pub spawn_count: usize,
     pub teleporter_count: usize,
     pub hurt_trigger_count: usize,
+    #[serde(default)]
+    pub liquid_volume_count: usize,
+    #[serde(default)]
+    pub push_trigger_count: usize,
 }
 
 /// High-level loaded BSP map DTO ready for `sim_core::CollisionWorld` and Three.js WebGPU.
@@ -356,6 +382,10 @@ pub struct LoadedBspMap {
     pub spawn_yaw: f32,
     pub spawns: Vec<BspSpawnPoint>,
     pub collision_brushes: Vec<ConvexBrush>,
+    #[serde(default)]
+    pub liquid_volumes: Vec<BspLiquidVolume>,
+    #[serde(default)]
+    pub push_triggers: Vec<BspPushTrigger>,
     pub render_meshes: Vec<BspMaterialMesh>,
     #[serde(default)]
     pub shader_names: Vec<String>,
@@ -811,10 +841,11 @@ impl IbspFile {
             ..BspLoadStats::default()
         };
 
-        // 1. Extract worldspawn metadata, spawn points, teleporter destinations, and triggers.
+        // 1. Extract worldspawn metadata, spawn points, teleporter/push destinations, and triggers.
         let mut worldspawn = BTreeMap::new();
         let mut spawns = Vec::new();
         let mut destinations: HashMap<String, (Vec3, f32)> = HashMap::new();
+        let mut push_targets: HashMap<String, Vec3> = HashMap::new();
 
         for ent in &self.entities {
             let Some(classname) = ent.classname() else {
@@ -844,14 +875,26 @@ impl IbspFile {
                 ) {
                     let key = targetname.trim().to_ascii_lowercase();
                     if !key.is_empty() {
-                        destinations.entry(key).or_insert((pos, parse_entity_yaw_rad(ent)));
+                        destinations.entry(key.clone()).or_insert((pos, parse_entity_yaw_rad(ent)));
+                        push_targets.entry(key).or_insert(pos);
+                    }
+                }
+            } else if classname.eq_ignore_ascii_case("target_push") {
+                if let (Some(targetname), Some(pos)) = (
+                    ent.get("targetname"),
+                    ent.get("origin").and_then(parse_vec3_str),
+                ) {
+                    let key = targetname.trim().to_ascii_lowercase();
+                    if !key.is_empty() {
+                        push_targets.entry(key).or_insert(pos);
                     }
                 }
             }
         }
 
-        // Resolve trigger_teleport and trigger_hurt volumes from inline submodels (`*1..*N`).
+        // Resolve trigger_teleport, trigger_push, and trigger_hurt volumes from inline submodels (`*1..*N`).
         let mut teleporters = Vec::new();
+        let mut push_triggers = Vec::new();
         let mut hurt_triggers = Vec::new();
 
         for ent in &self.entities {
@@ -883,6 +926,31 @@ impl IbspFile {
                         dest_yaw,
                     });
                 }
+            } else if classname.eq_ignore_ascii_case("trigger_push") {
+                let Some(model_idx) = ent.get("model").and_then(parse_inline_model_index) else {
+                    continue;
+                };
+                if model_idx >= self.models.len() {
+                    continue;
+                }
+                let Some(target_raw) = ent.get("target") else {
+                    continue;
+                };
+                let target_key = target_raw.trim().to_ascii_lowercase();
+                if let Some(&dest_pos) = push_targets.get(&target_key) {
+                    let offset = ent
+                        .get("origin")
+                        .and_then(parse_vec3_str)
+                        .unwrap_or(Vec3::ZERO);
+                    let bounds = self.submodel_bounds(model_idx, offset);
+                    let launch_vel = compute_q3_push_velocity(bounds, dest_pos, Q3_GRAVITY_QU);
+                    push_triggers.push(BspPushTrigger {
+                        target: target_raw.trim().to_string(),
+                        model_index: model_idx,
+                        bounds,
+                        launch_vel,
+                    });
+                }
             } else if classname.eq_ignore_ascii_case("trigger_hurt") {
                 let Some(model_idx) = ent.get("model").and_then(parse_inline_model_index) else {
                     continue;
@@ -907,7 +975,7 @@ impl IbspFile {
             }
         }
 
-        // 2. Build exact sim_core::ConvexBrush collision geometry for Model *0 (worldspawn).
+        // 2. Build exact sim_core::ConvexBrush collision geometry & liquid volumes for Model *0 (worldspawn).
         let model0 = self.models[0];
         let (brush_start, brush_end) = checked_range(
             "model0.brushes",
@@ -918,21 +986,28 @@ impl IbspFile {
         stats.world_raw_brushes = brush_end - brush_start;
 
         let mut collision_brushes = Vec::with_capacity(stats.world_raw_brushes);
+        let mut liquid_volumes = Vec::new();
         let mut next_brush_id = 1u32;
 
         for brush_idx in brush_start..brush_end {
             let b = self.brushes[brush_idx];
-            match self.compile_collision_brush(b, next_brush_id)? {
-                Some(cb) => {
-                    collision_brushes.push(cb);
-                    next_brush_id += 1;
-                }
-                None => {
-                    stats.discarded_brushes += 1;
-                }
+            let mut kept = false;
+            if let Some(cb) = self.compile_collision_brush(b, next_brush_id)? {
+                collision_brushes.push(cb);
+                next_brush_id += 1;
+                kept = true;
+            }
+            if let Some(lv) = self.compile_liquid_volume(b)? {
+                liquid_volumes.push(lv);
+                kept = true;
+            }
+            if !kept {
+                stats.discarded_brushes += 1;
             }
         }
         stats.collision_brushes = collision_brushes.len();
+        stats.liquid_volume_count = liquid_volumes.len();
+        stats.push_trigger_count = push_triggers.len();
 
         // 3. Collect used Lump 14 lightmap pages from visible Model *0 faces and pack a single
         //    overbright-scaled PNG atlas (with a dedicated white [255,255,255] tile for lm_num < 0).
@@ -1040,6 +1115,8 @@ impl IbspFile {
             spawn_yaw,
             spawns,
             collision_brushes,
+            liquid_volumes,
+            push_triggers,
             render_meshes,
             shader_names,
             lightmap_atlas_png_b64: lightmap_atlas.png_b64,
@@ -1200,6 +1277,71 @@ impl IbspFile {
         }))
     }
 
+    fn compile_liquid_volume(&self, brush: BspBrush) -> Result<Option<BspLiquidVolume>, BspError> {
+        if brush.num_sides < 4 {
+            return Ok(None);
+        }
+
+        let brush_shader = self.get_shader(brush.shader_num)?;
+        let contents = brush_shader.content_flags;
+        let kind = if (contents & q3_contents::CONTENTS_LAVA) != 0 {
+            LiquidKind::Lava
+        } else if (contents & q3_contents::CONTENTS_SLIME) != 0 {
+            LiquidKind::Slime
+        } else if (contents & q3_contents::CONTENTS_WATER) != 0 {
+            LiquidKind::Water
+        } else {
+            return Ok(None);
+        };
+
+        let (side_start, side_end) = checked_range(
+            "liquid_brush.sides",
+            brush.first_side,
+            brush.num_sides,
+            self.brush_sides.len(),
+        )?;
+
+        let mut planes: Vec<DPlane> = Vec::with_capacity(side_end - side_start);
+        for side_idx in side_start..side_end {
+            let side = self.brush_sides[side_idx];
+            let raw_plane = self.get_plane(side.plane_num)?;
+            if let Some(dplane) = DPlane::from_bsp_plane(raw_plane) {
+                if !planes.iter().any(|p| {
+                    p.normal.dot(dplane.normal) > 0.9999 && (p.dist - dplane.dist).abs() < 1e-3
+                }) {
+                    planes.push(dplane);
+                }
+            }
+        }
+
+        if planes.len() < 4 {
+            return Ok(None);
+        }
+
+        let Some((min_d, max_d)) = compute_brush_bounds(&planes) else {
+            return Ok(None);
+        };
+        if (max_d.x - min_d.x) < MIN_BRUSH_EXTENT
+            || (max_d.y - min_d.y) < MIN_BRUSH_EXTENT
+            || (max_d.z - min_d.z) < MIN_BRUSH_EXTENT
+        {
+            return Ok(None);
+        }
+
+        let min = min_d.to_vec3();
+        let max = max_d.to_vec3();
+        add_axial_bevel_planes(&mut planes, min_d, max_d);
+        let sim_planes: Vec<Plane> = planes.into_iter().map(DPlane::to_sim_plane).collect();
+
+        Ok(Some(BspLiquidVolume {
+            kind,
+            contents,
+            shader_name: brush_shader.name.clone(),
+            bounds: Aabb::new(min, max),
+            planes: sim_planes,
+        }))
+    }
+
     fn emit_indexed_face(
         &self,
         face: BspFace,
@@ -1222,20 +1364,52 @@ impl IbspFile {
             self.meshverts.len(),
         )?;
 
-        let num_verts = v_end - v_start;
+        let verts = &self.vertices[v_start..v_end];
+        let slice = &self.meshverts[i_start..i_end];
+        let num_verts = verts.len();
         let base_vertex = out.vertex_count() as u32;
 
         // Compute fallback planar normal from face lightmapVecs[2] if vertex normal is zero.
         let face_normal_fallback = sanitize_normal(face.lightmap_vecs[2], [0.0, 0.0, 1.0]);
 
-        for v in &self.vertices[v_start..v_end] {
-            let n = sanitize_normal(v.normal, face_normal_fallback);
-            let lm_uv = lightmap_atlas.map_uv(face.lightmap_num, v.lightmap);
-            out.push_q3_vertex(v.xyz, n, v.st, lm_uv);
+        if face.surface_type == FACE_TYPE_POLYGON {
+            // World brush planar polygon: compute true 1:1 world-space physical metric UVs
+            // (`1.0 UV = 1.0 meter`) using a consistent orthonormal tangent/bitangent basis
+            // derived from the face normal so bricks/stones/planks run horizontally & right-side up.
+            let q3_face_n = resolve_polygon_face_normal(face, verts, slice, face_normal_fallback);
+            let three_face_n = q3_normal_to_three(q3_face_n);
+            let (tangent, bitangent) = metric_uv_basis_from_three_normal(three_face_n);
+
+            for v in verts {
+                let p_three = q3_pos_to_three_meters(v.xyz);
+                let n_three = q3_normal_to_three(sanitize_normal(v.normal, q3_face_n));
+                let u = dot3(p_three, tangent);
+                let v_coord = dot3(p_three, bitangent);
+                let lm_uv = lightmap_atlas.map_uv(face.lightmap_num, v.lightmap);
+                out.push_metric_vertex(p_three, n_three, [u, v_coord], lm_uv);
+            }
+        } else {
+            // Mapobject / triangle-soup mesh (`FACE_TYPE_MESH`): rescale `v.st` using the
+            // edge-length-weighted average physical `meters / dST` ratio so props, trees, and
+            // rock arches stay at true physical 1:1 meter scale (falling back to planar metric
+            // projection if ST coordinates are degenerate).
+            let metric_st_scale = compute_mesh_metric_st_scale(verts, slice);
+
+            for v in verts {
+                let p_three = q3_pos_to_three_meters(v.xyz);
+                let n_three = q3_normal_to_three(sanitize_normal(v.normal, face_normal_fallback));
+                let uv = if let Some(scale) = metric_st_scale {
+                    [sanitize_f32(v.st[0]) * scale, -sanitize_f32(v.st[1]) * scale]
+                } else {
+                    let (tangent, bitangent) = metric_uv_basis_from_three_normal(n_three);
+                    [dot3(p_three, tangent), dot3(p_three, bitangent)]
+                };
+                let lm_uv = lightmap_atlas.map_uv(face.lightmap_num, v.lightmap);
+                out.push_metric_vertex(p_three, n_three, uv, lm_uv);
+            }
         }
 
         // Convert Quake III CW meshverts triangles `(i0, i1, i2)` to Three.js CCW `(i0, i2, i1)`.
-        let slice = &self.meshverts[i_start..i_end];
         for &[a, b, c] in slice.as_chunks::<3>().0 {
             if a < 0
                 || b < 0
@@ -1298,11 +1472,16 @@ impl IbspFile {
         let patches_y = (h - 1) / 2;
         let grid_cols = patches_x * subdiv + 1;
         let grid_rows = patches_y * subdiv + 1;
+        let grid_len = grid_rows * grid_cols;
 
         let base_vertex = out.vertex_count() as u32;
 
-        // Pre-allocate welded grid across all adjacent 3×3 quadratic Bezier sub-patches
-        // so there are zero seam cracks or duplicate border vertices.
+        // 1. Evaluate welded grid across all adjacent 3×3 quadratic Bezier sub-patches
+        //    in Three.js Y-up meters (zero seam cracks or duplicate border vertices).
+        let mut grid_pos = Vec::with_capacity(grid_len);
+        let mut grid_norm = Vec::with_capacity(grid_len);
+        let mut grid_lm = Vec::with_capacity(grid_len);
+
         for gy in 0..grid_rows {
             let py = if gy == grid_rows - 1 {
                 patches_y - 1
@@ -1321,10 +1500,86 @@ impl IbspFile {
                 let local_x = gx - px * subdiv;
                 let u = (local_x as f32) / (subdiv as f32);
 
-                let (pos, normal, st, lm) = eval_biquadratic_patch(ctrl, w, px, py, u, v);
-                let atlas_lm_uv = lightmap_atlas.map_uv(face.lightmap_num, lm);
-                out.push_q3_vertex(pos, normal, st, atlas_lm_uv);
+                let (pos_q3, normal_q3, _st, lm) = eval_biquadratic_patch(ctrl, w, px, py, u, v);
+                grid_pos.push(q3_pos_to_three_meters(pos_q3));
+                grid_norm.push(q3_normal_to_three(normal_q3));
+                grid_lm.push(lightmap_atlas.map_uv(face.lightmap_num, lm));
             }
+        }
+
+        // 2. Compute true physical arc-length metric UVs `(cum_dist_u_meters, cum_dist_v_meters)`
+        //    along the tessellated grid so arches, pillars, domes & vaults wrap seamlessly at 1:1
+        //    meter scale with bricks/stone courses oriented horizontally and right-side up.
+        let mut cum_u = vec![0.0_f32; grid_len];
+        let mut cum_v = vec![0.0_f32; grid_len];
+        let mut sum_len_u = 0.0_f32;
+        let mut sum_dy_u = 0.0_f32;
+        let mut sum_abs_dy_u = 0.0_f32;
+        let mut sum_len_v = 0.0_f32;
+        let mut sum_dy_v = 0.0_f32;
+        let mut sum_abs_dy_v = 0.0_f32;
+
+        for gy in 0..grid_rows {
+            for gx in 1..grid_cols {
+                let idx = gy * grid_cols + gx;
+                let prev = idx - 1;
+                let p0 = grid_pos[prev];
+                let p1 = grid_pos[idx];
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let dz = p1[2] - p0[2];
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                cum_u[idx] = cum_u[prev] + d;
+                sum_len_u += d;
+                sum_dy_u += dy;
+                sum_abs_dy_u += dy.abs();
+            }
+        }
+
+        for gx in 0..grid_cols {
+            for gy in 1..grid_rows {
+                let idx = gy * grid_cols + gx;
+                let prev = (gy - 1) * grid_cols + gx;
+                let p0 = grid_pos[prev];
+                let p1 = grid_pos[idx];
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let dz = p1[2] - p0[2];
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                cum_v[idx] = cum_v[prev] + d;
+                sum_len_v += d;
+                sum_dy_v += dy;
+                sum_abs_dy_v += dy.abs();
+            }
+        }
+
+        let frac_y_u = if sum_len_u > 1e-5 {
+            sum_abs_dy_u / sum_len_u
+        } else {
+            0.0
+        };
+        let frac_y_v = if sum_len_v > 1e-5 {
+            sum_abs_dy_v / sum_len_v
+        } else {
+            0.0
+        };
+        let swap_uv = frac_y_u > frac_y_v + 0.15;
+        let flip_v = if swap_uv {
+            sum_dy_u < 0.0
+        } else {
+            frac_y_v > 0.3 && sum_dy_v < 0.0
+        };
+
+        for idx in 0..grid_len {
+            let (u_m, mut v_m) = if swap_uv {
+                (cum_v[idx], cum_u[idx])
+            } else {
+                (cum_u[idx], cum_v[idx])
+            };
+            if flip_v {
+                v_m = -v_m;
+            }
+            out.push_metric_vertex(grid_pos[idx], grid_norm[idx], [u_m, v_m], grid_lm[idx]);
         }
 
         // Emit CCW front-facing triangles (flipped from Q3 `RB_SurfaceGrid` CW winding),
@@ -1472,29 +1727,25 @@ impl MeshBuilder {
     }
 
     #[inline]
-    fn push_q3_vertex(
+    fn push_metric_vertex(
         &mut self,
-        xyz: [f32; 3],
-        normal: [f32; 3],
-        st: [f32; 2],
+        pos_three: [f32; 3],
+        normal_three: [f32; 3],
+        uv_meters: [f32; 2],
         lightmap_uv: [f32; 2],
     ) {
-        // Exact orientation-preserving right-handed transform matching coords.ts (det = +1):
-        // Sim (+X fwd, +Y left, +Z up) -> Three (+X fwd, +Y up, -Z left), 32 QU = 1.0 m.
-        let px = sanitize_f32(xyz[0]) * QU_TO_METERS;
-        let py = sanitize_f32(xyz[2]) * QU_TO_METERS;
-        let pz = -sanitize_f32(xyz[1]) * QU_TO_METERS;
-
-        let nx = sanitize_f32(normal[0]);
-        let ny = sanitize_f32(normal[2]);
-        let nz = -sanitize_f32(normal[1]);
-
-        let u = sanitize_f32(st[0]) * Q3_UV_TO_METERS;
-        let v = -sanitize_f32(st[1]) * Q3_UV_TO_METERS;
-
-        self.positions.extend_from_slice(&[px, py, pz]);
-        self.normals.extend_from_slice(&[nx, ny, nz]);
-        self.uvs.extend_from_slice(&[u, v]);
+        self.positions.extend_from_slice(&[
+            sanitize_f32(pos_three[0]),
+            sanitize_f32(pos_three[1]),
+            sanitize_f32(pos_three[2]),
+        ]);
+        self.normals.extend_from_slice(&[
+            sanitize_f32(normal_three[0]),
+            sanitize_f32(normal_three[1]),
+            sanitize_f32(normal_three[2]),
+        ]);
+        self.uvs
+            .extend_from_slice(&[sanitize_f32(uv_meters[0]), sanitize_f32(uv_meters[1])]);
         self.lightmap_uvs.extend_from_slice(&[
             sanitize_f32(lightmap_uv[0]),
             sanitize_f32(lightmap_uv[1]),
@@ -1504,6 +1755,173 @@ impl MeshBuilder {
     #[inline]
     fn push_triangle(&mut self, i0: u32, i1: u32, i2: u32) {
         self.indices.extend_from_slice(&[i0, i1, i2]);
+    }
+}
+
+/// Exact orientation-preserving right-handed transform matching `coords.ts` (`det = +1`):
+/// Sim (+X fwd, +Y left, +Z up, QU) -> Three (+X fwd, +Y up, -Z left, meters), `32 QU = 1.0 m`.
+#[inline]
+fn q3_pos_to_three_meters(xyz: [f32; 3]) -> [f32; 3] {
+    [
+        sanitize_f32(xyz[0]) * QU_TO_METERS,
+        sanitize_f32(xyz[2]) * QU_TO_METERS,
+        -sanitize_f32(xyz[1]) * QU_TO_METERS,
+    ]
+}
+
+#[inline]
+fn q3_normal_to_three(normal: [f32; 3]) -> [f32; 3] {
+    [
+        sanitize_f32(normal[0]),
+        sanitize_f32(normal[2]),
+        -sanitize_f32(normal[1]),
+    ]
+}
+
+#[inline]
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Derives a right-handed orthonormal metric UV basis `(tangent, bitangent)` in Three.js Y-up
+/// meters (`1.0 UV = 1.0 meter`) from a unit surface normal:
+/// - Flat floors/ceilings (`|ny| > 0.9995`): aligned to world X/Z meters (`T × B = +n`).
+/// - Walls, 45° diagonals, ramps & pitched roofs: `T` is purely horizontal (`T.y = 0`) and
+///   `B = n × T` always points right-side up (`B.y > 0`) so masonry/plank/tile courses never tilt.
+fn metric_uv_basis_from_three_normal(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let nx = sanitize_f32(n[0]);
+    let ny = sanitize_f32(n[1]);
+    let nz = sanitize_f32(n[2]);
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    let (nx, ny, nz) = if len_sq > 1e-6 {
+        let inv = 1.0 / len_sq.sqrt();
+        (nx * inv, ny * inv, nz * inv)
+    } else {
+        (0.0, 1.0, 0.0)
+    };
+
+    let horiz_sq = nx * nx + nz * nz;
+    if horiz_sq < 1e-3 {
+        let tangent = [1.0, 0.0, 0.0];
+        let bitangent = if ny >= 0.0 {
+            [0.0, 0.0, -1.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        (tangent, bitangent)
+    } else {
+        let inv_h = 1.0 / horiz_sq.sqrt();
+        // Horizontal tangent `T = normalize((0,1,0) × n)`
+        let tx = nz * inv_h;
+        let tz = -nx * inv_h;
+        // Right-side-up bitangent `B = n × T` (`B.y = sqrt(nx^2 + nz^2) > 0`, `T × B = +n`)
+        let bx = -nx * ny * inv_h;
+        let by = horiz_sq * inv_h;
+        let bz = -ny * nz * inv_h;
+        ([tx, 0.0, tz], [bx, by, bz])
+    }
+}
+
+/// Resolves a single consistent planar normal in Q3 Z-up space for a `FACE_TYPE_POLYGON` face.
+fn resolve_polygon_face_normal(
+    face: BspFace,
+    verts: &[BspVertex],
+    meshverts: &[i32],
+    fallback: [f32; 3],
+) -> [f32; 3] {
+    let lv = face.lightmap_vecs[2];
+    let lv_sq = lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2];
+    if lv_sq > 1e-4 && lv[0].is_finite() && lv[1].is_finite() && lv[2].is_finite() {
+        return sanitize_normal(lv, fallback);
+    }
+
+    // Derive exact geometric normal from the face's triangles (Q3 CW winding -> `(pc - pa) × (pb - pa)`).
+    let mut sum = [0.0_f32; 3];
+    let n_verts = verts.len();
+    for &[a, b, c] in meshverts.as_chunks::<3>().0 {
+        if a >= 0
+            && b >= 0
+            && c >= 0
+            && (a as usize) < n_verts
+            && (b as usize) < n_verts
+            && (c as usize) < n_verts
+        {
+            let pa = verts[a as usize].xyz;
+            let pb = verts[b as usize].xyz;
+            let pc = verts[c as usize].xyz;
+            let e1 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let e2 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            sum[0] += e1[1] * e2[2] - e1[2] * e2[1];
+            sum[1] += e1[2] * e2[0] - e1[0] * e2[2];
+            sum[2] += e1[0] * e2[1] - e1[1] * e2[0];
+        }
+    }
+    let sum_sq = sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2];
+    if sum_sq > 1e-6 {
+        return sanitize_normal(sum, fallback);
+    }
+
+    verts
+        .first()
+        .map(|v| sanitize_normal(v.normal, fallback))
+        .unwrap_or(fallback)
+}
+
+/// Computes edge-length-weighted physical `meters / dST` ratio for a `FACE_TYPE_MESH` prop face.
+fn compute_mesh_metric_st_scale(verts: &[BspVertex], meshverts: &[i32]) -> Option<f32> {
+    let n_verts = verts.len();
+    let mut sum_meters = 0.0_f64;
+    let mut sum_dst = 0.0_f64;
+
+    for &[a, b, c] in meshverts.as_chunks::<3>().0 {
+        if a < 0
+            || b < 0
+            || c < 0
+            || (a as usize) >= n_verts
+            || (b as usize) >= n_verts
+            || (c as usize) >= n_verts
+        {
+            continue;
+        }
+        let va = &verts[a as usize];
+        let vb = &verts[b as usize];
+        let vc = &verts[c as usize];
+        for (u_v, w_v) in [(va, vb), (vb, vc), (vc, va)] {
+            let dx = (w_v.xyz[0] - u_v.xyz[0]) as f64 * (QU_TO_METERS as f64);
+            let dy = (w_v.xyz[1] - u_v.xyz[1]) as f64 * (QU_TO_METERS as f64);
+            let dz = (w_v.xyz[2] - u_v.xyz[2]) as f64 * (QU_TO_METERS as f64);
+            let dm = (dx * dx + dy * dy + dz * dz).sqrt();
+            let ds = (w_v.st[0] - u_v.st[0]) as f64;
+            let dt = (w_v.st[1] - u_v.st[1]) as f64;
+            let dst = (ds * ds + dt * dt).sqrt();
+            if dm > 1e-4 && dst > 1e-4 && dm.is_finite() && dst.is_finite() {
+                sum_meters += dm;
+                sum_dst += dst;
+            }
+        }
+    }
+
+    if sum_dst > 1e-5 && sum_meters > 1e-4 {
+        Some((sum_meters / sum_dst).clamp(0.25, 8.0) as f32)
+    } else {
+        None
+    }
+}
+
+/// Computes authentic Quake III `AimAtTarget` ballistic launch velocity for a `trigger_push` pad.
+fn compute_q3_push_velocity(bounds: Aabb, dest: Vec3, gravity: f32) -> Vec3 {
+    let origin = bounds.centroid();
+    let height = dest.z - origin.z;
+    let dx = dest.x - origin.x;
+    let dy = dest.y - origin.y;
+    if height > 1.0 {
+        let time = (height / (0.5 * gravity)).sqrt();
+        Vec3::new(dx / time, dy / time, time * gravity)
+    } else {
+        let horiz_dist = (dx * dx + dy * dy).sqrt();
+        let time = (horiz_dist / 800.0).clamp(0.25, 1.5);
+        let vz = ((height + 0.5 * gravity * time * time) / time).max(200.0);
+        Vec3::new(dx / time, dy / time, vz)
     }
 }
 

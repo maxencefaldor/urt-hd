@@ -76,7 +76,7 @@ export const MAP_CATALOG: readonly MapCatalogEntry[] = [
   {
     id: "ut42_bstjumps_u2",
     name: "BST Jumps (ut42_bstjumps_u2)",
-    tagline: "1:1 Jump Course · 80 Live Teleporters · Baked GI",
+    tagline: "1:1 Jump Course · Swimming Water, 80 Teleporters & Push Pads",
     url: "/maps/official/ut42_bstjumps_u2.json",
     kind: "bsp",
     defaultPackId: "photoreal-pbr",
@@ -312,6 +312,8 @@ export interface HudTelemetry {
   actualStrafeDeg: number;
   strafeEfficiency: number;
   groundMaterial: string;
+  waterLevel: number;
+  waterType: number;
   jumpTimerSecs: number;
   hasCheckpoint: boolean;
 
@@ -514,6 +516,8 @@ export class GameSession {
   private lastSeenTracerId = 0;
   private lastSeenDecalId = 0;
   private lastSimTacActive = false;
+  private lastUnderwaterState = false;
+  private lastUnderwaterLiquid: "water" | "slime" | "lava" = "water";
   private lastBotHitTicks = new Map<number, number>();
   private latestKillFeed: KillFeedEntryDto[] = [];
 
@@ -754,6 +758,9 @@ export class GameSession {
     if (!this.sim) return;
     this.lastSeenTracerId = 0;
     this.lastSeenDecalId = 0;
+    this.lastUnderwaterState = false;
+    this.lastUnderwaterLiquid = "water";
+    this.engine.setUnderwater(false);
     this.lastBotHitTicks.clear();
     this.latestKillFeed = [];
     this.accumulator = 0;
@@ -1053,6 +1060,9 @@ export class GameSession {
     this.sim.respawn();
     this.lastSeenTracerId = 0;
     this.lastSeenDecalId = 0;
+    this.lastUnderwaterState = false;
+    this.lastUnderwaterLiquid = "water";
+    this.engine.setUnderwater(false);
     this.engine.vfx.clearAll();
     const snap = this.sim.snapshot_f32();
     this.input.setLookAngles(snap[6] ?? 0, snap[7] ?? 0);
@@ -1437,6 +1447,21 @@ export class GameSession {
     const simTacActive = (snap[46] ?? 0) > 0.5;
     const silencerActive = (snap[53] ?? 0) > 0.5;
     const laserActive = (snap[54] ?? 0) > 0.5;
+    const waterLevel = Math.round(snap[55] ?? 0);
+    const waterType = Math.round(snap[56] ?? 0);
+
+    // Sync underwater fog & atmosphere cleanly when eyes submerge/surface
+    const submerged = waterLevel >= 3 && !this.noclip;
+    const liquidKind: "water" | "slime" | "lava" =
+      waterType === 3 ? "lava" : waterType === 2 ? "slime" : "water";
+    if (
+      submerged !== this.lastUnderwaterState ||
+      (submerged && liquidKind !== this.lastUnderwaterLiquid)
+    ) {
+      this.lastUnderwaterState = submerged;
+      this.lastUnderwaterLiquid = liquidKind;
+      this.engine.setUnderwater(submerged, liquidKind);
+    }
 
     // Keep look rotation ultra-responsive every display frame + subtle visual recoil kick
     this.currPose.yaw = this.input.yaw + recoilYaw * 0.55;
@@ -1555,6 +1580,8 @@ export class GameSession {
         actualStrafeDeg: snap[22] ?? 0,
         strafeEfficiency: snap[23] ?? 0,
         groundMaterial: this.noclip ? "noclip/fly" : this.sim.ground_material_id() || "air",
+        waterLevel,
+        waterType,
         jumpTimerSecs: snap[51] ?? 0,
         hasCheckpoint: (snap[52] ?? 0) > 0.5,
 

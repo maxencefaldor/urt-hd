@@ -31,6 +31,12 @@ interface CompiledSlotEntry {
 
 export type PackChangeListener = (pack: TexturePackManifest) => void;
 
+export type MaterialUpgradeListener = (
+  materialId: string,
+  material: MeshStandardNodeMaterial,
+  slotKey: string,
+) => void;
+
 /**
  * Legacy pack ID aliases so older map catalogs / saved preferences resolve seamlessly
  * to our streamlined 3-pack photogrammetry lineup without throwing on hot-swap.
@@ -67,6 +73,7 @@ export class MaterialRegistry {
   private boundMeshes = new Map<string, Set<THREE.Mesh>>();
   private slotMetadata = new Map<string, { materialId: string; options?: TslMaterialOptions }>();
   private listeners = new Set<PackChangeListener>();
+  private upgradeListeners = new Set<MaterialUpgradeListener>();
   private externalLoader?: ExternalTextureLoader;
   private generation = 0;
 
@@ -149,6 +156,15 @@ export class MaterialRegistry {
   onPackChange(listener: PackChangeListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Subscribes to async external PBR texture upgrades (e.g. Poly Haven 1K maps finishing decode)
+   * so consumers such as BSP lightmap cloners can re-attach lightmaps immediately without waiting.
+   */
+  onMaterialUpgraded(listener: MaterialUpgradeListener): () => void {
+    this.upgradeListeners.add(listener);
+    return () => this.upgradeListeners.delete(listener);
   }
 
   /**
@@ -237,6 +253,7 @@ export class MaterialRegistry {
     this.boundMeshes.clear();
     this.slotMetadata.clear();
     this.listeners.clear();
+    this.upgradeListeners.clear();
   }
 
   private resolvePackId(packId: string): string {
@@ -346,6 +363,9 @@ export class MaterialRegistry {
         for (const m of meshes) {
           m.material = upgradedMat;
         }
+      }
+      for (const listener of this.upgradeListeners) {
+        listener(materialId, upgradedMat, slotKey);
       }
       if (old) {
         old.material.dispose();

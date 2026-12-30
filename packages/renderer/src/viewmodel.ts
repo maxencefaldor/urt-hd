@@ -95,18 +95,26 @@ interface WeaponGlbSpec {
   url: string;
   /** Desired length along primary weapon axis in meters (barrel -Z for guns, blade +Y for knife/grenades). */
   targetSpanMeters: number;
-  /** Orientation Euler applied before computing normalized bounds (+X barrel -> -Z forward via +PI/2 Y). */
+  /** Orientation Euler applied before computing normalized bounds (+X muzzle -> -Z forward via +PI/2 Y). */
   rotation: [number, number, number];
   /** Optional non-uniform proportion scale applied on top of uniform span scaling (in post-rotation local space). */
   aspectScale?: [number, number, number];
-  /** Desired Z center offset in meters (shifts receiver/grip toward camera and barrel forward along -Z). */
+  /** Desired Z center offset in meters (positions receiver cleanly in foreground with stock exiting bottom-right). */
   zCenterOffset: number;
   /** Normalized barrel height inside [box.min.y, box.max.y] for exact muzzle flash & silencer placement (0..1). */
   muzzleHeightFrac: number;
+  /** Calibrated CS2 / UrT hip-fire camera-space offset (meters). */
+  hipPos: [number, number, number];
+  /** Calibrated hip-fire Euler rotation (radians; +Y tilts barrel subtly inward toward crosshair). */
+  hipRot: [number, number, number];
+  /** Calibrated ADS camera-space Z depth (meters; guarantees zero near-plane clipping even at peak recoil). */
+  adsPosZ: number;
+  /** Vertical sight clearance from top rail/sights to crosshair center in ADS (meters). */
+  adsTopClearance: number;
+  /** Calibrated ADS Euler rotation (radians). */
+  adsRot?: [number, number, number];
   /** Tactical military PBR re-finish per embedded GLB material slot name. */
   finishes: Record<string, GlbMaterialFinish>;
-  /** Hand rig style cradling the sculpted GLB model. */
-  handStyle: "rifle" | "pistol" | "knife" | "grenade";
 }
 
 const WEAPON_MODELS_BASE_URL = "/models/weapons";
@@ -114,275 +122,326 @@ const WEAPON_MODELS_BASE_URL = "/models/weapons";
 const WEAPON_GLB_SPECS: Record<WeaponId, WeaponGlbSpec> = {
   lr300: {
     url: `${WEAPON_MODELS_BASE_URL}/ar_lr300.glb`,
-    targetSpanMeters: 0.66,
+    targetSpanMeters: 0.78,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.15,
+    zCenterOffset: -0.235,
     muzzleHeightFrac: 0.68,
-    handStyle: "rifle",
+    hipPos: [0.21, -0.195, -0.25],
+    hipRot: [0.015, 0.095, -0.02],
+    adsPosZ: -0.36,
+    adsTopClearance: 0.016,
     finishes: {
-      Main: { color: 0x3b434d, roughness: 0.34, metalness: 0.82, envMapIntensity: 1.3 },
-      White: { color: 0x6f7884, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.35 },
-      Grey: { color: 0x262b32, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.2 },
-      Black: { color: 0x1a1d22, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.9 },
+      MainLight: { color: 0x2e343d, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.5 },
+      Main: { color: 0x22262b, roughness: 0.34, metalness: 0.85, envMapIntensity: 1.45 },
+      MainDark: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   m4a1: {
     url: `${WEAPON_MODELS_BASE_URL}/ar_m4a1.glb`,
-    targetSpanMeters: 0.65,
+    targetSpanMeters: 0.8,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.15,
-    muzzleHeightFrac: 0.66,
-    handStyle: "rifle",
+    zCenterOffset: -0.245,
+    muzzleHeightFrac: 0.68,
+    hipPos: [0.21, -0.195, -0.25],
+    hipRot: [0.015, 0.095, -0.02],
+    adsPosZ: -0.36,
+    adsTopClearance: 0.016,
     finishes: {
-      Main: { color: 0x2c3138, roughness: 0.38, metalness: 0.8, envMapIntensity: 1.25 },
-      White: { color: 0x5c646f, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.3 },
-      Grey: { color: 0x22262c, roughness: 0.42, metalness: 0.78, envMapIntensity: 1.15 },
-      Black: { color: 0x171a1f, roughness: 0.76, metalness: 0.08, envMapIntensity: 0.85 },
+      MainLight: { color: 0x2b3038, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.45 },
+      Main: { color: 0x1f2328, roughness: 0.36, metalness: 0.84, envMapIntensity: 1.4 },
+      MainDark: { color: 0x15171b, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   g36: {
     url: `${WEAPON_MODELS_BASE_URL}/ar_g36.glb`,
-    targetSpanMeters: 0.68,
+    targetSpanMeters: 0.76,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.15,
-    muzzleHeightFrac: 0.62,
-    handStyle: "rifle",
+    zCenterOffset: -0.225,
+    muzzleHeightFrac: 0.66,
+    hipPos: [0.21, -0.2, -0.25],
+    hipRot: [0.015, 0.095, -0.02],
+    adsPosZ: -0.36,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x2f353c, roughness: 0.58, metalness: 0.16, envMapIntensity: 1.0 },
-      White: { color: 0x4e5661, roughness: 0.32, metalness: 0.84, envMapIntensity: 1.3 },
-      Grey: { color: 0x23272d, roughness: 0.4, metalness: 0.78, envMapIntensity: 1.15 },
-      Black: { color: 0x171a1e, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
+      Metal: { color: 0x2c323a, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.48 },
+      DarkMetal: { color: 0x20242a, roughness: 0.36, metalness: 0.85, envMapIntensity: 1.42 },
+      Grey: { color: 0x262b32, roughness: 0.56, metalness: 0.16, envMapIntensity: 1.1 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   ak103: {
     url: `${WEAPON_MODELS_BASE_URL}/ar_ak103.glb`,
-    targetSpanMeters: 0.69,
+    targetSpanMeters: 0.82,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.15,
-    muzzleHeightFrac: 0.66,
-    handStyle: "rifle",
+    zCenterOffset: -0.255,
+    muzzleHeightFrac: 0.68,
+    hipPos: [0.21, -0.195, -0.25],
+    hipRot: [0.015, 0.095, -0.02],
+    adsPosZ: -0.37,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x623b21, roughness: 0.54, metalness: 0.06, envMapIntensity: 0.95 },
-      White: { color: 0x3e444c, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.3 },
-      Grey: { color: 0x24282e, roughness: 0.4, metalness: 0.84, envMapIntensity: 1.2 },
-      Black: { color: 0x191b1f, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2c323a, roughness: 0.32, metalness: 0.88, envMapIntensity: 1.5 },
+      DarkMetal: { color: 0x20242a, roughness: 0.36, metalness: 0.85, envMapIntensity: 1.42 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
+      Wood: { color: 0x59341b, roughness: 0.55, metalness: 0.04, envMapIntensity: 1.05 },
+      DarkWood: { color: 0x422512, roughness: 0.58, metalness: 0.04, envMapIntensity: 1.0 },
     },
   },
   hk69: {
     url: `${WEAPON_MODELS_BASE_URL}/launcher_hk69.glb`,
-    targetSpanMeters: 0.5,
+    targetSpanMeters: 0.58,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.08,
-    muzzleHeightFrac: 0.64,
-    handStyle: "rifle",
+    zCenterOffset: -0.125,
+    muzzleHeightFrac: 0.72,
+    hipPos: [0.195, -0.19, -0.27],
+    hipRot: [0.018, 0.085, -0.02],
+    adsPosZ: -0.34,
+    adsTopClearance: 0.012,
     finishes: {
-      Main: { color: 0x3d463e, roughness: 0.38, metalness: 0.72, envMapIntensity: 1.2 },
-      White: { color: 0x77808b, roughness: 0.26, metalness: 0.88, envMapIntensity: 1.35 },
-      Grey: { color: 0x25292f, roughness: 0.4, metalness: 0.82, envMapIntensity: 1.15 },
-      Black: { color: 0x181b1f, roughness: 0.76, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2f3734, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.45 },
+      DarkMetal: { color: 0x212628, roughness: 0.36, metalness: 0.86, envMapIntensity: 1.42 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
+      Wood: { color: 0x2a2f29, roughness: 0.64, metalness: 0.1, envMapIntensity: 1.05 },
+      DarkWood: { color: 0x1d201d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.0 },
     },
   },
   mp5k: {
     url: `${WEAPON_MODELS_BASE_URL}/smg_mp5k.glb`,
-    targetSpanMeters: 0.4,
+    targetSpanMeters: 0.44,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.06,
-    muzzleHeightFrac: 0.7,
-    handStyle: "rifle",
+    zCenterOffset: -0.08,
+    muzzleHeightFrac: 0.72,
+    hipPos: [0.185, -0.185, -0.27],
+    hipRot: [0.015, 0.09, -0.02],
+    adsPosZ: -0.3,
+    adsTopClearance: 0.012,
     finishes: {
-      Main: { color: 0x292f37, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.3 },
-      White: { color: 0x67707c, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.35 },
-      Grey: { color: 0x20242a, roughness: 0.38, metalness: 0.82, envMapIntensity: 1.2 },
-      Black: { color: 0x171a1e, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2b3139, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.48 },
+      DarkMetal: { color: 0x1f2329, roughness: 0.36, metalness: 0.85, envMapIntensity: 1.42 },
+      Grey: { color: 0x262b32, roughness: 0.52, metalness: 0.24, envMapIntensity: 1.15 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   ump45: {
     url: `${WEAPON_MODELS_BASE_URL}/smg_ump45.glb`,
-    targetSpanMeters: 0.52,
+    targetSpanMeters: 0.68,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.09,
-    muzzleHeightFrac: 0.68,
-    handStyle: "rifle",
+    zCenterOffset: -0.185,
+    muzzleHeightFrac: 0.72,
+    hipPos: [0.205, -0.2, -0.25],
+    hipRot: [0.015, 0.095, -0.02],
+    adsPosZ: -0.35,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x353b42, roughness: 0.62, metalness: 0.16, envMapIntensity: 1.0 },
-      White: { color: 0x636c77, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.3 },
-      Grey: { color: 0x24282e, roughness: 0.38, metalness: 0.82, envMapIntensity: 1.2 },
-      Black: { color: 0x181b1f, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2b3139, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.48 },
+      DarkMetal: { color: 0x20242a, roughness: 0.36, metalness: 0.84, envMapIntensity: 1.42 },
+      Grey: { color: 0x282d35, roughness: 0.58, metalness: 0.16, envMapIntensity: 1.1 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   p90: {
-    url: `${WEAPON_MODELS_BASE_URL}/smg_ump45.glb`,
-    targetSpanMeters: 0.45,
+    url: `${WEAPON_MODELS_BASE_URL}/smg_p90.glb`,
+    targetSpanMeters: 0.58,
     rotation: [0, Math.PI / 2, 0],
-    aspectScale: [1.14, 0.94, 0.9],
-    zCenterOffset: -0.07,
-    muzzleHeightFrac: 0.64,
-    handStyle: "rifle",
+    zCenterOffset: -0.135,
+    muzzleHeightFrac: 0.7,
+    hipPos: [0.195, -0.195, -0.25],
+    hipRot: [0.015, 0.09, -0.02],
+    adsPosZ: -0.34,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x6e634f, roughness: 0.56, metalness: 0.12, envMapIntensity: 1.0 },
-      White: { color: 0x4b535e, roughness: 0.32, metalness: 0.82, envMapIntensity: 1.25 },
-      Grey: { color: 0x252930, roughness: 0.4, metalness: 0.78, envMapIntensity: 1.15 },
-      Black: { color: 0x1b1e23, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+      MainLight: { color: 0x353b42, roughness: 0.34, metalness: 0.82, envMapIntensity: 1.45 },
+      Main: { color: 0x242930, roughness: 0.54, metalness: 0.2, envMapIntensity: 1.15 },
+      MainDark: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   mac11: {
-    url: `${WEAPON_MODELS_BASE_URL}/smg_mp5k.glb`,
-    targetSpanMeters: 0.32,
+    url: `${WEAPON_MODELS_BASE_URL}/smg_mac11.glb`,
+    targetSpanMeters: 0.42,
     rotation: [0, Math.PI / 2, 0],
-    aspectScale: [0.95, 0.92, 0.88],
-    zCenterOffset: -0.03,
+    zCenterOffset: -0.07,
     muzzleHeightFrac: 0.72,
-    handStyle: "pistol",
+    hipPos: [0.18, -0.18, -0.27],
+    hipRot: [0.018, 0.095, -0.02],
+    adsPosZ: -0.29,
+    adsTopClearance: 0.012,
     finishes: {
-      Main: { color: 0x3b4047, roughness: 0.42, metalness: 0.82, envMapIntensity: 1.2 },
-      White: { color: 0x7b838e, roughness: 0.28, metalness: 0.9, envMapIntensity: 1.35 },
-      Grey: { color: 0x262a30, roughness: 0.4, metalness: 0.84, envMapIntensity: 1.2 },
-      Black: { color: 0x171a1f, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2e343c, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.48 },
+      DarkMetal: { color: 0x21252b, roughness: 0.38, metalness: 0.85, envMapIntensity: 1.42 },
+      Grey: { color: 0x272c34, roughness: 0.5, metalness: 0.3, envMapIntensity: 1.2 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   sr8: {
     url: `${WEAPON_MODELS_BASE_URL}/sniper_sr8.glb`,
-    targetSpanMeters: 0.84,
+    targetSpanMeters: 0.98,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.2,
-    muzzleHeightFrac: 0.62,
-    handStyle: "rifle",
+    zCenterOffset: -0.335,
+    muzzleHeightFrac: 0.64,
+    hipPos: [0.21, -0.195, -0.25],
+    hipRot: [0.015, 0.085, -0.018],
+    adsPosZ: -0.37,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x3f4c37, roughness: 0.62, metalness: 0.1, envMapIntensity: 0.95 },
-      White: { color: 0x858f9b, roughness: 0.22, metalness: 0.92, envMapIntensity: 1.4 },
-      Grey: { color: 0x23282e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.25 },
-      Black: { color: 0x171a1f, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
+      Green: { color: 0x354230, roughness: 0.62, metalness: 0.08, envMapIntensity: 1.05 },
+      DarkMetal: { color: 0x20242a, roughness: 0.32, metalness: 0.88, envMapIntensity: 1.5 },
+      Grey: { color: 0x2d333b, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.5 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
+      Glass: { color: 0x10383a, roughness: 0.08, metalness: 0.25, envMapIntensity: 1.75, emissive: 0x082426 },
     },
   },
   psg1: {
     url: `${WEAPON_MODELS_BASE_URL}/sniper_psg1.glb`,
-    targetSpanMeters: 0.86,
+    targetSpanMeters: 0.98,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.2,
-    muzzleHeightFrac: 0.62,
-    handStyle: "rifle",
+    zCenterOffset: -0.335,
+    muzzleHeightFrac: 0.64,
+    hipPos: [0.21, -0.195, -0.25],
+    hipRot: [0.015, 0.085, -0.018],
+    adsPosZ: -0.37,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x2b3037, roughness: 0.36, metalness: 0.76, envMapIntensity: 1.25 },
-      White: { color: 0x626b77, roughness: 0.25, metalness: 0.9, envMapIntensity: 1.38 },
-      Grey: { color: 0x1f2329, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.2 },
-      Black: { color: 0x16191d, roughness: 0.7, metalness: 0.08, envMapIntensity: 0.85 },
+      LightMetal: { color: 0x3a4049, roughness: 0.28, metalness: 0.9, envMapIntensity: 1.55 },
+      DarkMetal: { color: 0x20242a, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.45 },
+      Grey: { color: 0x2b3038, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.45 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
+      Glass: { color: 0x10383a, roughness: 0.08, metalness: 0.25, envMapIntensity: 1.75, emissive: 0x082426 },
     },
   },
   spas12: {
     url: `${WEAPON_MODELS_BASE_URL}/shotgun_spas12.glb`,
-    targetSpanMeters: 0.72,
+    targetSpanMeters: 0.88,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.17,
-    muzzleHeightFrac: 0.76,
-    handStyle: "rifle",
+    zCenterOffset: -0.285,
+    muzzleHeightFrac: 0.72,
+    hipPos: [0.21, -0.185, -0.25],
+    hipRot: [0.015, 0.09, -0.02],
+    adsPosZ: -0.35,
+    adsTopClearance: 0.012,
     finishes: {
-      Metal: { color: 0x343a42, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.35 },
-      DarkMetal: { color: 0x20242a, roughness: 0.38, metalness: 0.88, envMapIntensity: 1.25 },
-      Black: { color: 0x191c20, roughness: 0.68, metalness: 0.14, envMapIntensity: 0.95 },
-      Wood: { color: 0x22262b, roughness: 0.68, metalness: 0.1, envMapIntensity: 0.95 },
+      LightMetal: { color: 0x3b424c, roughness: 0.28, metalness: 0.9, envMapIntensity: 1.55 },
+      Metal: { color: 0x2a3038, roughness: 0.32, metalness: 0.88, envMapIntensity: 1.48 },
+      DarkMetal: { color: 0x1e2228, roughness: 0.36, metalness: 0.86, envMapIntensity: 1.42 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   negev: {
     url: `${WEAPON_MODELS_BASE_URL}/lmg_negev.glb`,
-    targetSpanMeters: 0.76,
+    targetSpanMeters: 0.84,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.18,
-    muzzleHeightFrac: 0.66,
-    handStyle: "rifle",
+    zCenterOffset: -0.265,
+    muzzleHeightFrac: 0.68,
+    hipPos: [0.22, -0.205, -0.25],
+    hipRot: [0.015, 0.09, -0.02],
+    adsPosZ: -0.38,
+    adsTopClearance: 0.014,
     finishes: {
-      Main: { color: 0x434f3a, roughness: 0.6, metalness: 0.16, envMapIntensity: 1.0 },
-      White: { color: 0x5c6570, roughness: 0.3, metalness: 0.86, envMapIntensity: 1.35 },
-      Grey: { color: 0x252a30, roughness: 0.38, metalness: 0.84, envMapIntensity: 1.25 },
-      Black: { color: 0x1a1d21, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.85 },
+      Metal: { color: 0x2d333b, roughness: 0.32, metalness: 0.88, envMapIntensity: 1.5 },
+      DarkMetal: { color: 0x22262b, roughness: 0.36, metalness: 0.85, envMapIntensity: 1.42 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   beretta: {
     url: `${WEAPON_MODELS_BASE_URL}/pistol_beretta.glb`,
-    targetSpanMeters: 0.25,
+    targetSpanMeters: 0.27,
     rotation: [0, Math.PI / 2, 0],
-    zCenterOffset: -0.02,
+    zCenterOffset: -0.05,
     muzzleHeightFrac: 0.76,
-    handStyle: "pistol",
+    hipPos: [0.17, -0.155, -0.26],
+    hipRot: [0.02, 0.1, -0.025],
+    adsPosZ: -0.25,
+    adsTopClearance: 0.008,
     finishes: {
-      Metal: { color: 0x2c323b, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.35 },
-      DarkMetal: { color: 0x1e2228, roughness: 0.36, metalness: 0.84, envMapIntensity: 1.25 },
-      Black: { color: 0x1a1d22, roughness: 0.66, metalness: 0.14, envMapIntensity: 0.95 },
-      Black2: { color: 0x14171b, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.85 },
-      DarkWood: { color: 0x22252a, roughness: 0.76, metalness: 0.06, envMapIntensity: 0.85 },
+      Metal: { color: 0x2b3139, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.5 },
+      DarkMetal: { color: 0x20242a, roughness: 0.34, metalness: 0.86, envMapIntensity: 1.45 },
+      Black: { color: 0x181b20, roughness: 0.66, metalness: 0.1, envMapIntensity: 1.05 },
+      Black2: { color: 0x14161a, roughness: 0.7, metalness: 0.08, envMapIntensity: 1.0 },
+      DarkWood: { color: 0x1c1f24, roughness: 0.7, metalness: 0.08, envMapIntensity: 1.0 },
     },
   },
   deagle: {
     url: `${WEAPON_MODELS_BASE_URL}/pistol_deagle.glb`,
-    targetSpanMeters: 0.29,
+    targetSpanMeters: 0.32,
     rotation: [0, Math.PI / 2, 0],
-    aspectScale: [1.08, 1.06, 1.05],
-    zCenterOffset: -0.04,
+    zCenterOffset: -0.07,
     muzzleHeightFrac: 0.76,
-    handStyle: "pistol",
+    hipPos: [0.175, -0.16, -0.27],
+    hipRot: [0.02, 0.1, -0.025],
+    adsPosZ: -0.26,
+    adsTopClearance: 0.008,
     finishes: {
-      Metal: { color: 0xc2cbd4, roughness: 0.18, metalness: 0.95, envMapIntensity: 1.55 },
-      LightMetal: { color: 0xd4dce4, roughness: 0.15, metalness: 0.96, envMapIntensity: 1.6 },
-      Black: { color: 0x23272e, roughness: 0.44, metalness: 0.76, envMapIntensity: 1.15 },
-      Wood: { color: 0x1d2024, roughness: 0.78, metalness: 0.06, envMapIntensity: 0.85 },
+      LightMetal: { color: 0x6a727c, roughness: 0.24, metalness: 0.9, envMapIntensity: 1.6 },
+      Metal: { color: 0x525a64, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.52 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   glock18: {
-    url: `${WEAPON_MODELS_BASE_URL}/pistol_beretta.glb`,
-    targetSpanMeters: 0.24,
+    url: `${WEAPON_MODELS_BASE_URL}/pistol_glock18.glb`,
+    targetSpanMeters: 0.26,
     rotation: [0, Math.PI / 2, 0],
-    aspectScale: [1.02, 0.96, 0.96],
-    zCenterOffset: -0.02,
+    zCenterOffset: -0.05,
     muzzleHeightFrac: 0.76,
-    handStyle: "pistol",
+    hipPos: [0.17, -0.155, -0.26],
+    hipRot: [0.02, 0.1, -0.025],
+    adsPosZ: -0.25,
+    adsTopClearance: 0.008,
     finishes: {
-      Metal: { color: 0x22262c, roughness: 0.36, metalness: 0.82, envMapIntensity: 1.25 },
-      DarkMetal: { color: 0x3b3f45, roughness: 0.68, metalness: 0.1, envMapIntensity: 0.95 },
-      Black: { color: 0x1b1e23, roughness: 0.7, metalness: 0.08, envMapIntensity: 0.9 },
-      Black2: { color: 0x15181c, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.85 },
-      DarkWood: { color: 0x383c42, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.9 },
+      LightMetal: { color: 0x2e343c, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.48 },
+      Metal: { color: 0x22262b, roughness: 0.36, metalness: 0.84, envMapIntensity: 1.42 },
+      Black: { color: 0x16181c, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
     },
   },
   knife: {
     url: `${WEAPON_MODELS_BASE_URL}/knife_tactical.glb`,
-    targetSpanMeters: 0.29,
-    rotation: [0.42, -0.18, 0.26],
-    zCenterOffset: -0.01,
+    targetSpanMeters: 0.34,
+    rotation: [-0.28, -0.35, 1.82],
+    zCenterOffset: 0.0,
     muzzleHeightFrac: 0.9,
-    handStyle: "knife",
+    hipPos: [0.195, -0.155, -0.25],
+    hipRot: [0.04, -0.06, 0.04],
+    adsPosZ: -0.23,
+    adsTopClearance: 0.0,
+    adsRot: [0.04, -0.06, 0.04],
     finishes: {
-      LightGrey: { color: 0xc4ccd6, roughness: 0.2, metalness: 0.94, envMapIntensity: 1.55 },
-      Grey: { color: 0x525a64, roughness: 0.3, metalness: 0.88, envMapIntensity: 1.35 },
-      DarkWood: { color: 0x23262c, roughness: 0.74, metalness: 0.08, envMapIntensity: 0.9 },
-      Yellow: { color: 0x3d444e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.25 },
+      LightMetal2: { color: 0x767f8a, roughness: 0.22, metalness: 0.92, envMapIntensity: 1.65 },
+      LightMetal: { color: 0x454d57, roughness: 0.28, metalness: 0.88, envMapIntensity: 1.5 },
+      Black: { color: 0x17191d, roughness: 0.68, metalness: 0.08, envMapIntensity: 1.05 },
+      Green: { color: 0x2f3b2a, roughness: 0.66, metalness: 0.06, envMapIntensity: 1.0 },
     },
   },
   he_grenade: {
     url: `${WEAPON_MODELS_BASE_URL}/grenade_frag.glb`,
-    targetSpanMeters: 0.115,
-    rotation: [0, 0, 0],
+    targetSpanMeters: 0.145,
+    rotation: [0.18, -0.55, 0.14],
     zCenterOffset: 0.0,
     muzzleHeightFrac: 0.5,
-    handStyle: "grenade",
+    hipPos: [0.18, -0.155, -0.22],
+    hipRot: [0.05, -0.1, 0.05],
+    adsPosZ: -0.2,
+    adsTopClearance: 0.0,
+    adsRot: [0.05, -0.08, 0.04],
     finishes: {
-      Main: { color: 0x45543c, roughness: 0.6, metalness: 0.16, envMapIntensity: 1.0 },
-      White: { color: 0xe3b82d, roughness: 0.42, metalness: 0.22, envMapIntensity: 1.1 },
-      Grey: { color: 0x4c545e, roughness: 0.34, metalness: 0.84, envMapIntensity: 1.3 },
-      Black: { color: 0x20242a, roughness: 0.52, metalness: 0.55, envMapIntensity: 1.1 },
+      green: { color: 0x3b4933, roughness: 0.58, metalness: 0.18, envMapIntensity: 1.15 },
+      gold: { color: 0xb8943a, roughness: 0.34, metalness: 0.82, envMapIntensity: 1.45 },
+      grey: { color: 0x464e58, roughness: 0.34, metalness: 0.85, envMapIntensity: 1.45 },
+      dark: { color: 0x1c2026, roughness: 0.52, metalness: 0.55, envMapIntensity: 1.25 },
     },
   },
   smoke_grenade: {
-    url: `${WEAPON_MODELS_BASE_URL}/grenade_frag.glb`,
-    targetSpanMeters: 0.14,
-    rotation: [0, 0, 0],
-    aspectScale: [0.85, 1.15, 0.85],
+    url: `${WEAPON_MODELS_BASE_URL}/grenade_smoke.glb`,
+    targetSpanMeters: 0.16,
+    rotation: [0.18, -0.55, 0.14],
     zCenterOffset: 0.0,
     muzzleHeightFrac: 0.5,
-    handStyle: "grenade",
+    hipPos: [0.18, -0.16, -0.22],
+    hipRot: [0.05, -0.1, 0.05],
+    adsPosZ: -0.2,
+    adsTopClearance: 0.0,
+    adsRot: [0.05, -0.08, 0.04],
     finishes: {
-      Main: { color: 0x3a4149, roughness: 0.52, metalness: 0.38, envMapIntensity: 1.1 },
-      White: { color: 0x38bae0, roughness: 0.42, metalness: 0.22, envMapIntensity: 1.1 },
-      Grey: { color: 0x7b848f, roughness: 0.28, metalness: 0.86, envMapIntensity: 1.35 },
-      Black: { color: 0x1e2228, roughness: 0.54, metalness: 0.5, envMapIntensity: 1.1 },
+      green: { color: 0x36424a, roughness: 0.5, metalness: 0.36, envMapIntensity: 1.25 },
+      grey: { color: 0x5c6670, roughness: 0.32, metalness: 0.86, envMapIntensity: 1.48 },
+      dark: { color: 0x1c2026, roughness: 0.54, metalness: 0.5, envMapIntensity: 1.25 },
     },
   },
 };
@@ -468,6 +527,7 @@ function addBox(
   mesh.rotation.set(rx, ry, rz);
   mesh.castShadow = false;
   mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
   parent.add(mesh);
   return mesh;
 }
@@ -491,24 +551,9 @@ function addCyl(
   mesh.rotation.set(rx, ry, rz);
   mesh.castShadow = false;
   mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
   parent.add(mesh);
   return mesh;
-}
-
-function addHandsRifle(parent: THREE.Object3D, m: SharedMaterials, foreZ = -0.14, foreY = -0.045): void {
-  // Right tactical gloved hand & forearm on pistol grip
-  addBox(parent, 0.044, 0.048, 0.068, 0.008, -0.072, 0.088, m.glove, 0.25, 0, -0.08);
-  addCyl(parent, 0.032, 0.038, 0.22, 0.042, -0.135, 0.195, m.sleeve, Math.PI / 2 + 0.35, 0, -0.22, 10);
-  // Left support hand & forearm cradling handguard
-  addBox(parent, 0.048, 0.038, 0.068, -0.008, foreY, foreZ, m.glove, 0.08, 0.18, 0.22);
-  addCyl(parent, 0.031, 0.038, 0.26, -0.105, foreY - 0.085, foreZ + 0.12, m.sleeve, Math.PI / 2 + 0.34, 0, 0.62, 10);
-}
-
-function addHandsPistol(parent: THREE.Object3D, m: SharedMaterials): void {
-  // Compact two-handed weaver pistol hold
-  addBox(parent, 0.048, 0.055, 0.066, 0.0, -0.055, 0.052, m.glove, 0.2, 0, 0);
-  addCyl(parent, 0.03, 0.036, 0.24, 0.072, -0.125, 0.17, m.sleeve, Math.PI / 2 + 0.3, 0, -0.42, 10);
-  addCyl(parent, 0.03, 0.036, 0.24, -0.072, -0.125, 0.17, m.sleeve, Math.PI / 2 + 0.3, 0, 0.42, 10);
 }
 
 /**
@@ -569,6 +614,7 @@ export class WeaponViewmodelRig {
   private muzzleSilenced = false;
   private hasSilencer = false;
   private tacGoggles = 0;
+  private envMap: THREE.Texture | null = null;
 
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
@@ -687,6 +733,27 @@ export class WeaponViewmodelRig {
     if (Math.abs(clamped - this.tacGoggles) < 1e-4) return;
     this.tacGoggles = clamped;
     this.applyTacGogglesTint(clamped);
+  }
+
+  /**
+   * Binds the active HDRI / PMREM environment map directly to every viewmodel PBR material so
+   * metallic receivers, slides, optics, and barrels gleam at `envMapIntensity = 1.4..1.65` in
+   * Three.js WebGPU independently of damped `scene.environmentIntensity` on lightmapped BSP maps.
+   */
+  setEnvironmentMap(envMap: THREE.Texture | null): void {
+    if (this.envMap === envMap) return;
+    this.envMap = envMap;
+    for (const entry of this.mats.allTinted) {
+      entry.mat.envMap = envMap;
+      entry.mat.needsUpdate = true;
+    }
+    for (const parts of this.weaponCache.values()) {
+      if (!parts.glbTintedMaterials) continue;
+      for (const entry of parts.glbTintedMaterials) {
+        entry.mat.envMap = envMap;
+        entry.mat.needsUpdate = true;
+      }
+    }
   }
 
   private applyTacGogglesTint(clamped: number): void {
@@ -811,11 +878,11 @@ export class WeaponViewmodelRig {
     this.swayX += (Math.max(-0.028, Math.min(0.028, -rawYawD * 0.28)) * swayMult - this.swayX) * Math.min(1, 14 * dt);
     this.swayY += (Math.max(-0.022, Math.min(0.022, -rawPitchD * 0.24)) * swayMult - this.swayY) * Math.min(1, 14 * dt);
 
-    // 3. Critically damped recoil spring
-    const zStiff = 260;
-    const zDamp = 26;
+    // 3. Critically damped recoil spring (capped at 4.8cm kickback so rear stock never clips near=0.03)
+    const zStiff = 280;
+    const zDamp = 27;
     this.recoilZVel += (-zStiff * this.recoilZ - zDamp * this.recoilZVel) * dt;
-    this.recoilZ = Math.max(-0.015, Math.min(0.095, this.recoilZ + this.recoilZVel * dt));
+    this.recoilZ = Math.max(-0.012, Math.min(0.048, this.recoilZ + this.recoilZVel * dt));
 
     const pStiff = 220;
     const pDamp = 22;
@@ -1006,6 +1073,8 @@ export class WeaponViewmodelRig {
         roughness,
         metalness,
         emissive: emissiveHex,
+        envMap: this.envMap,
+        envMapIntensity: metalness >= 0.5 ? 1.45 : 1.05,
       });
       allTinted.push({
         mat,
@@ -1101,6 +1170,9 @@ export class WeaponViewmodelRig {
     beamGeo.rotateX(Math.PI / 2);
     const beam = new THREE.Mesh(beamGeo, beamMat);
     beam.position.set(0, 0, -0.5);
+    beam.castShadow = false;
+    beam.receiveShadow = false;
+    beam.frustumCulled = false;
     this.laserGroup.add(beam);
 
     const dotMat = new THREE.MeshBasicMaterial({
@@ -1112,6 +1184,9 @@ export class WeaponViewmodelRig {
     });
     const dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 8), dotMat);
     dot.position.set(0, 0, -10);
+    dot.castShadow = false;
+    dot.receiveShadow = false;
+    dot.frustumCulled = false;
     this.laserGroup.add(dot);
 
     return { beam, dot };
@@ -1124,11 +1199,17 @@ export class WeaponViewmodelRig {
       const fin = new THREE.Mesh(finGeo, this.muzzleFlashMat);
       fin.rotation.z = (i * Math.PI) / 3;
       fin.position.z = -0.025;
+      fin.castShadow = false;
+      fin.receiveShadow = false;
+      fin.frustumCulled = false;
       this.muzzleFlashGroup.add(fin);
     }
     const core = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.13, 6), this.muzzleFlashMat);
     core.rotation.x = -Math.PI / 2;
     core.position.z = -0.065;
+    core.castShadow = false;
+    core.receiveShadow = false;
+    core.frustumCulled = false;
     this.muzzleFlashGroup.add(core);
   }
 
@@ -1205,7 +1286,7 @@ export class WeaponViewmodelRig {
       const glbTinted: NonNullable<WeaponModelParts["glbTintedMaterials"]> = [];
       let foundMagazineNode: THREE.Object3D | undefined;
 
-      // Apply realistic military PBR finishes (reacting cleanly to HDRI IBL reflections)
+      // Apply realistic brushed gunmetal/steel & polymer PBR finishes (reacting crisply to HDRI IBL)
       modelClone.traverse((child) => {
         if (!foundMagazineNode && /mag/i.test(child.name)) {
           foundMagazineNode = child;
@@ -1213,24 +1294,32 @@ export class WeaponViewmodelRig {
         if (!(child instanceof THREE.Mesh)) return;
         child.castShadow = false;
         child.receiveShadow = false;
+        child.frustumCulled = false;
 
         const applyFinish = (orig: THREE.Material): THREE.Material => {
           const clonedMat = orig.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
-            const finish = spec.finishes[orig.name];
+            // Support both named glTF materials (Kenney) and named mesh nodes (Quaternius q-guns50)
+            const finish =
+              (orig.name ? spec.finishes[orig.name] : undefined) ??
+              spec.finishes[child.name] ??
+              spec.finishes[child.parent?.name ?? ""];
             if (finish) {
               clonedMat.color.setHex(finish.color);
               clonedMat.roughness = finish.roughness;
               clonedMat.metalness = finish.metalness;
-              clonedMat.envMapIntensity = finish.envMapIntensity ?? 1.25;
+              clonedMat.envMapIntensity = finish.envMapIntensity ?? 1.45;
               if (finish.emissive !== undefined) {
                 clonedMat.emissive.setHex(finish.emissive);
               }
             } else {
-              // Ensure even unmapped sub-materials respond crisply to HDRI IBL
-              clonedMat.roughness = Math.min(0.82, Math.max(0.24, clonedMat.roughness));
-              clonedMat.envMapIntensity = 1.2;
+              // Ensure even unmapped sub-materials stay dark parkerized gunmetal (never raw white)
+              clonedMat.color.setHex(0x22262b);
+              clonedMat.roughness = 0.36;
+              clonedMat.metalness = 0.84;
+              clonedMat.envMapIntensity = 1.4;
             }
+            clonedMat.envMap = this.envMap;
             clonedMat.needsUpdate = true;
             glbTinted.push({
               mat: clonedMat,
@@ -1246,7 +1335,7 @@ export class WeaponViewmodelRig {
           : applyFinish(child.material);
       });
 
-      // Orient model (+X barrel -> -Z forward, +Y sights -> +Y up) and compute exact bounding box
+      // Orient model (+X muzzle -> -Z forward, +Y top rail -> +Y up) and compute exact bounding box
       const orientPivot = new THREE.Group();
       orientPivot.name = `GlbWeapon_${id}`;
       const inner = new THREE.Group();
@@ -1268,7 +1357,8 @@ export class WeaponViewmodelRig {
       orientPivot.scale.set(sx, sy, sz);
       orientPivot.updateMatrixWorld(true);
 
-      // Center cleanly in X/Y and shift Z so grip sits at right hand & barrel projects forward down -Z
+      // Center cleanly in X/Y and shift Z so receiver & barrel sit cleanly in lower-right foreground
+      // with stock exiting off the bottom-right shoulder and zero camera near-plane clipping!
       const scaledBox = new THREE.Box3().setFromObject(orientPivot);
       const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
       orientPivot.position.set(
@@ -1293,19 +1383,13 @@ export class WeaponViewmodelRig {
 
       parts.group.add(orientPivot);
 
-      // Add subtle gloved hands positioned naturally to the sculpted GLB's grip & handguard
-      if (spec.handStyle === "rifle") {
-        const foreZ = Math.min(-0.1, finalBox.min.z + finalSize.z * 0.42);
-        const foreY = Math.max(-0.068, finalBox.min.y + finalSize.y * 0.25);
-        addHandsRifle(parts.group, this.mats, foreZ, foreY);
-      } else if (spec.handStyle === "pistol") {
-        addHandsPistol(parts.group, this.mats);
-      } else if (spec.handStyle === "knife") {
-        addBox(parts.group, 0.048, 0.058, 0.06, -0.006, -0.058, 0.036, this.mats.glove, 0.35, 0, 0.22);
-        addCyl(parts.group, 0.032, 0.038, 0.22, 0.045, -0.132, 0.145, this.mats.sleeve, Math.PI / 2 + 0.4, 0, -0.25, 10);
+      // Apply mathematically & visually calibrated hip/ADS poses for this GLB weapon
+      parts.hipPos.set(spec.hipPos[0], spec.hipPos[1], spec.hipPos[2]);
+      parts.hipRot.set(spec.hipRot[0], spec.hipRot[1], spec.hipRot[2]);
+      if (spec.adsRot) {
+        parts.adsRot.set(spec.adsRot[0], spec.adsRot[1], spec.adsRot[2]);
       } else {
-        addBox(parts.group, 0.05, 0.054, 0.056, 0.012, -0.048, 0.018, this.mats.glove, 0.18, 0, -0.1);
-        addCyl(parts.group, 0.032, 0.038, 0.22, 0.062, -0.128, 0.13, this.mats.sleeve, Math.PI / 2 + 0.36, 0, -0.32, 10);
+        parts.adsRot.set(0, 0, 0);
       }
 
       // Compute exact muzzle flash, silencer, laser rail, and ADS iron-sight alignment from real GLB bounds
@@ -1317,8 +1401,10 @@ export class WeaponViewmodelRig {
           muzzleY - 0.006,
           finalBox.min.z + finalSize.z * 0.32,
         );
-        // Align top rail/sights dead-center on camera crosshair during ADS
-        parts.adsPos.set(0, -(finalBox.max.y - 0.004), parts.adsPos.z);
+        // Align top rail/sights dead-center on camera crosshair during ADS with zero near-plane clip
+        parts.adsPos.set(0, -(finalBox.max.y - spec.adsTopClearance), spec.adsPosZ);
+      } else {
+        parts.adsPos.set(spec.hipPos[0] - 0.03, spec.hipPos[1] + 0.015, spec.adsPosZ);
       }
 
       // Hook up real sculpted GLB magazine mesh for reload drop-and-insert animation!
@@ -1375,13 +1461,12 @@ export class WeaponViewmodelRig {
         addCyl(g, 0.013, 0.012, 0.036, 0, 0.016, -0.44, m.darkSteel);
         // Curved STANAG 5.56 mag
         addBox(mag, 0.024, 0.115, 0.056, 0, -0.078, -0.035, m.gunmetal, -0.14);
-        addHandsRifle(g, m, -0.17, -0.034);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.2, -0.19, -0.38),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.074, -0.26),
+          hipPos: new THREE.Vector3(0.2, -0.215, -0.27),
+          hipRot: new THREE.Euler(0.015, 0.072, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.074, -0.36),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.016, -0.46),
           laserPos: new THREE.Vector3(0.032, 0.014, -0.22),
@@ -1414,13 +1499,12 @@ export class WeaponViewmodelRig {
         addCyl(g, 0.009, 0.01, 0.22, 0, 0.014, -0.35, m.darkSteel);
         addCyl(g, 0.0125, 0.0125, 0.038, 0, 0.014, -0.455, m.gunmetal);
         addBox(mag, 0.024, 0.115, 0.055, 0, -0.078, -0.035, m.gunmetal, -0.14);
-        addHandsRifle(g, m, -0.175, -0.036);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.2, -0.19, -0.38),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.074, -0.26),
+          hipPos: new THREE.Vector3(0.2, -0.21, -0.27),
+          hipRot: new THREE.Euler(0.015, 0.072, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.074, -0.36),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.014, -0.475),
           laserPos: new THREE.Vector3(0.032, 0.012, -0.21),
@@ -1451,13 +1535,12 @@ export class WeaponViewmodelRig {
         // Smoked translucent G36 mag
         addBox(mag, 0.028, 0.12, 0.06, 0, -0.082, -0.045, m.polymerLight, -0.1);
         addBox(mag, 0.022, 0.07, 0.042, 0, -0.075, -0.045, m.brass, -0.1);
-        addHandsRifle(g, m, -0.21, -0.038);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.2, -0.195, -0.37),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.072, -0.24),
+          hipPos: new THREE.Vector3(0.21, -0.24, -0.27),
+          hipRot: new THREE.Euler(0.015, 0.072, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.072, -0.38),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.014, -0.49),
           laserPos: new THREE.Vector3(0.032, 0.01, -0.25),
@@ -1488,13 +1571,12 @@ export class WeaponViewmodelRig {
         // Unmistakable curved AK banana mag (2 angled segments)
         addBox(mag, 0.026, 0.075, 0.056, 0, -0.055, -0.045, m.polymer, -0.18);
         addBox(mag, 0.025, 0.085, 0.054, 0, -0.12, -0.072, m.polymer, -0.42);
-        addHandsRifle(g, m, -0.17, -0.034);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.2, -0.19, -0.38),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.06, -0.25),
+          hipPos: new THREE.Vector3(0.2, -0.21, -0.27),
+          hipRot: new THREE.Euler(0.015, 0.072, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.06, -0.38),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.01, -0.475),
           laserPos: new THREE.Vector3(0.03, 0.008, -0.2),
@@ -1523,12 +1605,11 @@ export class WeaponViewmodelRig {
         // Retractable stock wire struts
         addCyl(g, 0.005, 0.005, 0.16, -0.026, 0.01, 0.14, m.brushedSteel);
         addCyl(g, 0.005, 0.005, 0.16, 0.026, 0.01, 0.14, m.brushedSteel);
-        addHandsRifle(g, m, -0.15, -0.042);
         return {
           group: g,
-          hipPos: new THREE.Vector3(0.21, -0.2, -0.35),
-          hipRot: new THREE.Euler(0.02, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.082, -0.25),
+          hipPos: new THREE.Vector3(0.2, -0.215, -0.27),
+          hipRot: new THREE.Euler(0.018, 0.068, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.082, -0.36),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.022, -0.3),
           laserPos: new THREE.Vector3(0.036, 0.01, -0.16),
@@ -1554,13 +1635,12 @@ export class WeaponViewmodelRig {
         addCyl(g, 0.011, 0.011, 0.018, 0, 0.044, 0.055, m.gunmetal, 0, 0, 0, 10);
         // Curved slim 9mm mag
         addBox(mag, 0.019, 0.12, 0.034, 0, -0.078, -0.058, m.darkSteel, -0.18);
-        addHandsRifle(g, m, -0.165, -0.058);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.18, -0.18, -0.34),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.056, -0.24),
+          hipPos: new THREE.Vector3(0.195, -0.22, -0.26),
+          hipRot: new THREE.Euler(0.015, 0.078, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.056, -0.35),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.014, -0.23),
           laserPos: new THREE.Vector3(0.028, 0.01, -0.14),
@@ -1587,13 +1667,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.004, 0.004, 0.004, 0, 0.062, -0.175, m.tritium);
         // Long straight vertical .45 ACP stick magazine
         addBox(mag, 0.023, 0.155, 0.038, 0, -0.098, -0.055, m.polymerLight, -0.04);
-        addHandsRifle(g, m, -0.14, -0.038);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.19, -0.19, -0.36),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.062, -0.25),
+          hipPos: new THREE.Vector3(0.2, -0.22, -0.26),
+          hipRot: new THREE.Euler(0.015, 0.075, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.062, -0.36),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.012, -0.265),
           laserPos: new THREE.Vector3(0.032, 0.008, -0.15),
@@ -1620,13 +1699,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.004, 0.004, 0.004, 0, 0.072, -0.112, m.tritium);
         // Short recessed flash hider
         addCyl(g, 0.011, 0.011, 0.05, 0, 0.006, -0.225, m.brushedSteel);
-        addHandsRifle(g, m, -0.14, -0.05);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.18, -0.185, -0.34),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.074, -0.23),
+          hipPos: new THREE.Vector3(0.195, -0.215, -0.26),
+          hipRot: new THREE.Euler(0.015, 0.075, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.074, -0.35),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.006, -0.255),
           laserPos: new THREE.Vector3(0.03, 0.01, -0.16),
@@ -1650,13 +1728,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.004, 0.004, 0.004, -0.006, 0.044, 0.068, m.tritium);
         addBox(g, 0.004, 0.004, 0.004, 0.006, 0.044, 0.068, m.tritium);
         addBox(g, 0.004, 0.005, 0.004, 0, 0.045, -0.095, m.tritium);
-        addHandsPistol(g, m);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.17, -0.175, -0.34),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.046, -0.25),
+          hipPos: new THREE.Vector3(0.18, -0.19, -0.26),
+          hipRot: new THREE.Euler(0.018, 0.085, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.046, -0.31),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.016, -0.165),
           laserPos: new THREE.Vector3(0.024, 0.01, -0.08),
@@ -1692,13 +1769,12 @@ export class WeaponViewmodelRig {
         addCyl(g, 0.006, 0.006, 0.11, 0.026, -0.024, -0.25, m.darkSteel);
         // Flush box magazine
         addBox(mag, 0.026, 0.055, 0.072, 0, -0.05, -0.03, m.darkSteel);
-        addHandsRifle(g, m, -0.18, -0.038);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.21, -0.205, -0.39),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.076, -0.23),
+          hipPos: new THREE.Vector3(0.205, -0.215, -0.28),
+          hipRot: new THREE.Euler(0.015, 0.065, -0.018),
+          adsPos: new THREE.Vector3(0.0, -0.076, -0.37),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.026, -0.57),
           laserPos: new THREE.Vector3(0.032, 0.0, -0.22),
@@ -1724,13 +1800,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.024, 0.024, 0.11, 0, 0.044, -0.01, m.gunmetal);
         // 7.62 straight box magazine
         addBox(mag, 0.024, 0.092, 0.062, 0, -0.068, -0.042, m.darkSteel);
-        addHandsRifle(g, m, -0.21, -0.036);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.21, -0.2, -0.39),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.066, -0.24),
+          hipPos: new THREE.Vector3(0.205, -0.215, -0.28),
+          hipRot: new THREE.Euler(0.015, 0.065, -0.018),
+          adsPos: new THREE.Vector3(0.0, -0.066, -0.37),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.018, -0.595),
           laserPos: new THREE.Vector3(0.032, 0.006, -0.25),
@@ -1760,12 +1835,11 @@ export class WeaponViewmodelRig {
         addBox(g, 0.012, 0.024, 0.02, 0, 0.042, 0.085, m.darkSteel);
         addBox(g, 0.036, 0.014, 0.04, 0, 0.054, -0.21, m.darkSteel); // folded hook clasp
         addBox(g, 0.005, 0.006, 0.005, 0, 0.046, -0.47, m.tritium); // front sight bead
-        addHandsRifle(g, m, -0.2, -0.045);
         return {
           group: g,
-          hipPos: new THREE.Vector3(0.21, -0.2, -0.37),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.056, -0.27),
+          hipPos: new THREE.Vector3(0.2, -0.2, -0.27),
+          hipRot: new THREE.Euler(0.015, 0.07, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.056, -0.35),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.024, -0.495),
           laserPos: new THREE.Vector3(0.03, 0.0, -0.28),
@@ -1797,13 +1871,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.005, 0.005, 0.004, 0.008, 0.072, 0.086, m.tritium);
         addBox(g, 0.012, 0.032, 0.016, 0, 0.046, -0.45, m.darkSteel);
         addBox(g, 0.004, 0.005, 0.004, 0, 0.064, -0.45, m.tritium);
-        addHandsRifle(g, m, -0.21, -0.044);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.22, -0.215, -0.39),
-          hipRot: new THREE.Euler(0.01, -0.02, 0),
-          adsPos: new THREE.Vector3(0.0, -0.075, -0.27),
+          hipPos: new THREE.Vector3(0.215, -0.225, -0.28),
+          hipRot: new THREE.Euler(0.015, 0.068, -0.02),
+          adsPos: new THREE.Vector3(0.0, -0.075, -0.38),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.018, -0.535),
           laserPos: new THREE.Vector3(0.038, 0.014, -0.24),
@@ -1825,13 +1898,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.004, 0.004, 0.004, -0.007, 0.032, 0.064, m.tritium);
         addBox(g, 0.004, 0.004, 0.004, 0.007, 0.032, 0.064, m.tritium);
         addBox(g, 0.004, 0.005, 0.004, 0, 0.033, -0.092, m.tritium);
-        addHandsPistol(g, m);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.16, -0.165, -0.34),
-          hipRot: new THREE.Euler(0.01, -0.015, 0),
-          adsPos: new THREE.Vector3(0.0, -0.035, -0.27),
+          hipPos: new THREE.Vector3(0.175, -0.16, -0.27),
+          hipRot: new THREE.Euler(0.02, 0.095, -0.025),
+          adsPos: new THREE.Vector3(0.0, -0.035, -0.24),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.02, -0.115),
           laserPos: new THREE.Vector3(0.0, -0.022, -0.06),
@@ -1853,13 +1925,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.005, 0.005, 0.005, -0.008, 0.044, 0.072, m.tritium);
         addBox(g, 0.005, 0.005, 0.005, 0.008, 0.044, 0.072, m.tritium);
         addBox(g, 0.005, 0.006, 0.005, 0, 0.046, -0.155, m.tritium);
-        addHandsPistol(g, m);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.17, -0.17, -0.35),
-          hipRot: new THREE.Euler(0.01, -0.015, 0),
-          adsPos: new THREE.Vector3(0.0, -0.046, -0.27),
+          hipPos: new THREE.Vector3(0.18, -0.165, -0.28),
+          hipRot: new THREE.Euler(0.02, 0.095, -0.025),
+          adsPos: new THREE.Vector3(0.0, -0.046, -0.25),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.018, -0.17),
           laserPos: new THREE.Vector3(0.0, -0.024, -0.09),
@@ -1880,13 +1951,12 @@ export class WeaponViewmodelRig {
         addBox(g, 0.004, 0.004, 0.004, -0.007, 0.032, 0.068, m.tritium);
         addBox(g, 0.004, 0.004, 0.004, 0.007, 0.032, 0.068, m.tritium);
         addBox(g, 0.004, 0.005, 0.004, 0, 0.033, -0.088, m.tritium);
-        addHandsPistol(g, m);
         return {
           group: g,
           magazineGroup: mag,
-          hipPos: new THREE.Vector3(0.16, -0.165, -0.34),
-          hipRot: new THREE.Euler(0.01, -0.015, 0),
-          adsPos: new THREE.Vector3(0.0, -0.035, -0.27),
+          hipPos: new THREE.Vector3(0.175, -0.16, -0.27),
+          hipRot: new THREE.Euler(0.02, 0.095, -0.025),
+          adsPos: new THREE.Vector3(0.0, -0.035, -0.24),
           adsRot: new THREE.Euler(0, 0, 0),
           muzzlePos: new THREE.Vector3(0, 0.014, -0.105),
           laserPos: new THREE.Vector3(0.0, -0.022, -0.06),
@@ -1904,15 +1974,12 @@ export class WeaponViewmodelRig {
         // Wide satin blade + gleaming sharp bevel edge
         addBox(g, 0.005, 0.185, 0.034, 0.042, 0.095, -0.032, m.brushedSteel, 0.45, 0, 0.28);
         addBox(g, 0.0025, 0.175, 0.009, 0.042, 0.092, -0.048, m.chrome, 0.45, 0, 0.28);
-        // Right gloved fist gripping hilt
-        addBox(g, 0.048, 0.06, 0.062, -0.006, -0.056, 0.048, m.glove, 0.35, 0, 0.22);
-        addCyl(g, 0.032, 0.038, 0.22, 0.045, -0.13, 0.15, m.sleeve, Math.PI / 2 + 0.4, 0, -0.25, 10);
         return {
           group: g,
-          hipPos: new THREE.Vector3(0.22, -0.2, -0.34),
-          hipRot: new THREE.Euler(0.12, -0.38, 0.24),
-          adsPos: new THREE.Vector3(0.18, -0.18, -0.32),
-          adsRot: new THREE.Euler(0.12, -0.38, 0.24),
+          hipPos: new THREE.Vector3(0.205, -0.175, -0.26),
+          hipRot: new THREE.Euler(0.04, -0.08, 0.06),
+          adsPos: new THREE.Vector3(0.175, -0.16, -0.24),
+          adsRot: new THREE.Euler(0.04, -0.08, 0.06),
           muzzlePos: new THREE.Vector3(0.04, 0.14, -0.09),
           laserPos: new THREE.Vector3(0, 0, 0),
           supportsSilencer: false,
@@ -1923,23 +1990,27 @@ export class WeaponViewmodelRig {
       }
 
       case "he_grenade": {
-        // M67 Fragmentation Grenade held in right hand ready to pull pin
+        // M67 Fragmentation Grenade ready to pull pin
         const body = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 12), m.olive);
+        body.castShadow = false;
+        body.receiveShadow = false;
+        body.frustumCulled = false;
         g.add(body);
         addCyl(g, 0.043, 0.043, 0.011, 0, 0.01, 0, m.heStripe, 0, 0, 0, 14);
         addCyl(g, 0.013, 0.016, 0.028, 0, 0.048, 0, m.gunmetal, 0, 0, 0, 10); // fuse cap
         addBox(g, 0.011, 0.068, 0.016, 0.036, 0.016, 0, m.darkSteel, 0, 0, -0.35); // spoon lever
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.0028, 8, 14), m.brass);
         ring.position.set(-0.022, 0.052, 0);
+        ring.castShadow = false;
+        ring.receiveShadow = false;
+        ring.frustumCulled = false;
         g.add(ring);
-        addBox(g, 0.052, 0.056, 0.056, 0.012, -0.048, 0.018, m.glove, 0.18, 0, -0.1);
-        addCyl(g, 0.032, 0.038, 0.22, 0.062, -0.125, 0.13, m.sleeve, Math.PI / 2 + 0.36, 0, -0.32, 10);
         return {
           group: g,
-          hipPos: new THREE.Vector3(0.21, -0.19, -0.35),
-          hipRot: new THREE.Euler(0.1, -0.18, 0.08),
-          adsPos: new THREE.Vector3(0.15, -0.16, -0.32),
-          adsRot: new THREE.Euler(0.1, -0.15, 0.05),
+          hipPos: new THREE.Vector3(0.19, -0.17, -0.23),
+          hipRot: new THREE.Euler(0.06, -0.12, 0.05),
+          adsPos: new THREE.Vector3(0.16, -0.155, -0.21),
+          adsRot: new THREE.Euler(0.06, -0.1, 0.04),
           muzzlePos: new THREE.Vector3(0, 0, -0.08),
           laserPos: new THREE.Vector3(0, 0, 0),
           supportsSilencer: false,
@@ -1957,15 +2028,16 @@ export class WeaponViewmodelRig {
         addBox(g, 0.01, 0.08, 0.014, 0.034, 0.02, 0, m.darkSteel, 0, 0, -0.18);
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.0028, 8, 14), m.brass);
         ring.position.set(-0.022, 0.07, 0);
+        ring.castShadow = false;
+        ring.receiveShadow = false;
+        ring.frustumCulled = false;
         g.add(ring);
-        addBox(g, 0.052, 0.056, 0.056, 0.012, -0.058, 0.018, m.glove, 0.18, 0, -0.1);
-        addCyl(g, 0.032, 0.038, 0.22, 0.062, -0.135, 0.13, m.sleeve, Math.PI / 2 + 0.36, 0, -0.32, 10);
         return {
           group: g,
-          hipPos: new THREE.Vector3(0.21, -0.195, -0.35),
-          hipRot: new THREE.Euler(0.1, -0.18, 0.08),
-          adsPos: new THREE.Vector3(0.15, -0.165, -0.32),
-          adsRot: new THREE.Euler(0.1, -0.15, 0.05),
+          hipPos: new THREE.Vector3(0.19, -0.175, -0.23),
+          hipRot: new THREE.Euler(0.06, -0.12, 0.05),
+          adsPos: new THREE.Vector3(0.16, -0.16, -0.21),
+          adsRot: new THREE.Euler(0.06, -0.1, 0.04),
           muzzlePos: new THREE.Vector3(0, 0, -0.08),
           laserPos: new THREE.Vector3(0, 0, 0),
           supportsSilencer: false,

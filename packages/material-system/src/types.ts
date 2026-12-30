@@ -5,12 +5,21 @@ export type SemanticMaterialId =
   | "asphalt/slide_lane"
   | "metal/walljump_panel"
   | "metal/trim_dark"
+  | "metal/brushed_steel"
   | "wood/crate_military"
+  | "wood/tree_bark"
   | "brick/industrial"
   | "hazard/stripe"
   | "ice/slick_pad"
   | "ladder/steel_rung"
   | "sandstone/abbey_stone"
+  | "plaster/mediterranean_stucco"
+  | "rock/canyon_cliff"
+  | "foliage/mediterranean"
+  | "volcanic/magma_lava"
+  | "glass/architectural"
+  | "tile/ceramic_architectural"
+  | "fabric/awning"
   | "castle/ashlar_limestone"
   | "castle/cobblestone"
   | "castle/marble_tile"
@@ -57,12 +66,21 @@ export type ProceduralPattern =
   | "asphalt"
   | "metal_walljump"
   | "metal_trim"
+  | "brushed_steel"
   | "wood_crate"
+  | "tree_bark"
   | "brick"
   | "hazard_stripe"
   | "ice_slick"
   | "ladder_rung"
   | "abbey_sandstone"
+  | "stucco_plaster"
+  | "rock_cliff"
+  | "foliage"
+  | "volcanic_lava"
+  | "glass_architectural"
+  | "ceramic_tile"
+  | "fabric_canvas"
   | "castle_ashlar"
   | "castle_cobble"
   | "castle_marble"
@@ -147,12 +165,21 @@ export const SURFACE_PHYSICS_CATALOG: Record<string, SurfacePhysicsMeta> = {
   "asphalt/slide_lane": { footstepClass: "asphalt", penetrationMultiplier: 0.3, decalType: "stone" },
   "metal/walljump_panel": { footstepClass: "metal", penetrationMultiplier: 0.5, decalType: "metal" },
   "metal/trim_dark": { footstepClass: "metal", penetrationMultiplier: 0.45, decalType: "metal" },
+  "metal/brushed_steel": { footstepClass: "metal", penetrationMultiplier: 0.42, decalType: "metal" },
   "wood/crate_military": { footstepClass: "wood", penetrationMultiplier: 0.85, decalType: "wood" },
+  "wood/tree_bark": { footstepClass: "wood", penetrationMultiplier: 0.65, decalType: "wood" },
   "brick/industrial": { footstepClass: "brick", penetrationMultiplier: 0.4, decalType: "stone" },
   "hazard/stripe": { footstepClass: "metal", penetrationMultiplier: 0.55, decalType: "metal" },
   "ice/slick_pad": { footstepClass: "ice", penetrationMultiplier: 0.65, decalType: "ice" },
   "ladder/steel_rung": { footstepClass: "metal", penetrationMultiplier: 0.78, decalType: "metal" },
   "sandstone/abbey_stone": { footstepClass: "sandstone", penetrationMultiplier: 0.3, decalType: "stone" },
+  "plaster/mediterranean_stucco": { footstepClass: "concrete", penetrationMultiplier: 0.38, decalType: "stone" },
+  "rock/canyon_cliff": { footstepClass: "sandstone", penetrationMultiplier: 0.22, decalType: "stone" },
+  "foliage/mediterranean": { footstepClass: "wood", penetrationMultiplier: 0.96, decalType: "wood" },
+  "volcanic/magma_lava": { footstepClass: "sandstone", penetrationMultiplier: 0.2, decalType: "stone" },
+  "glass/architectural": { footstepClass: "ice", penetrationMultiplier: 0.92, decalType: "ice" },
+  "tile/ceramic_architectural": { footstepClass: "concrete", penetrationMultiplier: 0.36, decalType: "stone" },
+  "fabric/awning": { footstepClass: "wood", penetrationMultiplier: 0.98, decalType: "wood" },
   "castle/ashlar_limestone": { footstepClass: "sandstone", penetrationMultiplier: 0.24, decalType: "stone" },
   "castle/cobblestone": { footstepClass: "concrete", penetrationMultiplier: 0.28, decalType: "stone" },
   "castle/marble_tile": { footstepClass: "concrete", penetrationMultiplier: 0.3, decalType: "stone" },

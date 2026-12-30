@@ -2,15 +2,15 @@ use bsp_loader::{
     color_shift_lighting_rgb, decode_base64, extract_bsp_from_pk3, list_pk3_maps, load_bsp_bytes,
     load_map_bytes, load_map_file, load_pk3_bytes, load_pk3_file, map_shader_to_semantic_material,
     q3_contents, q3_surface, BspBrush, BspBrushSide, BspError, BspFace, BspLoadOptions, BspModel,
-    BspPlane, BspVertex, IbspFile, LoadedBspMap, PackedLightmapAtlas, DEFAULT_PATCH_SUBDIV,
-    FACE_TYPE_MESH, FACE_TYPE_PATCH, FACE_TYPE_POLYGON, HALF_TEXEL_INSET, HEADER_LUMPS, IBSP_MAGIC,
-    IBSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_OVERBRIGHT_SHIFT, LIGHTMAP_TILE_SIZE, LUMP_BRUSHES,
-    LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_LIGHTMAPS, LUMP_MESHVERTS, LUMP_MODELS,
-    LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, QU_TO_METERS,
+    BspPlane, BspVertex, IbspFile, LiquidKind, LoadedBspMap, PackedLightmapAtlas,
+    DEFAULT_PATCH_SUBDIV, FACE_TYPE_MESH, FACE_TYPE_PATCH, FACE_TYPE_POLYGON, HALF_TEXEL_INSET,
+    HEADER_LUMPS, IBSP_MAGIC, IBSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_OVERBRIGHT_SHIFT,
+    LIGHTMAP_TILE_SIZE, LUMP_BRUSHES, LUMP_BRUSHSIDES, LUMP_ENTITIES, LUMP_FACES, LUMP_LIGHTMAPS,
+    LUMP_MESHVERTS, LUMP_MODELS, LUMP_PLANES, LUMP_SHADERS, LUMP_VERTEXES, QU_TO_METERS,
 };
 use sim_core::{
-    pmove_step, surface_flags, BrushRenderShape, CollisionWorld, PhysicsConfig, PlayerInput,
-    PlayerState, Vec3,
+    buttons, pmove_step, surface_flags, BrushRenderShape, CollisionWorld, LiquidVolume,
+    PhysicsConfig, PlayerInput, PlayerState, Vec3,
 };
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -926,7 +926,7 @@ fn maps_official_urt_shaders_accurately_to_polyhaven_semantic_materials() {
     // ut4_casa
     assert_eq!(
         map_shader_to_semantic_material("textures/sweetnutz3/sn_wall29", 0x1700000).0,
-        "sandstone/abbey_stone"
+        "plaster/mediterranean_stucco"
     );
     assert_eq!(
         map_shader_to_semantic_material("textures/sweetnutz/miles_sn_rooftile1", 0x1400000).0,
@@ -974,11 +974,11 @@ fn maps_official_urt_shaders_accurately_to_polyhaven_semantic_materials() {
     );
     assert_eq!(
         map_shader_to_semantic_material("textures/esa_O/glass_dark", 0x1d00c00).0,
-        "metal/trim_dark"
+        "glass/architectural"
     );
     assert_eq!(
         map_shader_to_semantic_material("textures/codey1/cafe_lino1", 0).0,
-        "castle/marble_tile"
+        "tile/ceramic_architectural"
     );
 
     // ut42_bstjumps_u2
@@ -997,6 +997,10 @@ fn maps_official_urt_shaders_accurately_to_polyhaven_semantic_materials() {
     assert_eq!(
         map_shader_to_semantic_material("textures/bstjumps1_v1/trak2_warn2d", 0x1).0,
         "hazard/stripe"
+    );
+    assert_eq!(
+        map_shader_to_semantic_material("textures/bstjumps1_sfx/lava_bright", 0xc10).0,
+        "volcanic/magma_lava"
     );
 }
 
@@ -1235,4 +1239,429 @@ fn welds_multi_subpatch_5x3_bezier_seam_without_cracks() {
     // 2×1 subpatches at subdiv=5 -> welded (2*5 + 1) × (1*5 + 1) = 11 × 6 = 66 vertices, 2 * 10 * 5 = 100 triangles.
     assert_eq!(m.positions.len() / 3, 66);
     assert_eq!(m.indices.len() / 3, 100);
+}
+
+#[test]
+fn extracts_liquid_volumes_push_triggers_and_exact_metric_uvs_from_synthetic_bsp() {
+    let mut b = SyntheticBspBuilder {
+        entities: r#"
+{
+"classname" "worldspawn"
+}
+{
+"classname" "info_player_start"
+"origin" "0 0 28"
+}
+{
+"classname" "trigger_push"
+"model" "*1"
+"target" "push_apex"
+}
+{
+"classname" "target_push"
+"targetname" "push_apex"
+"origin" "320 0 400"
+}
+"#
+        .to_string(),
+        ..Default::default()
+    };
+
+    let sh_floor = b.add_shader("textures/urt/concrete/floor_grid", 0, q3_contents::CONTENTS_SOLID);
+    let sh_water = b.add_shader(
+        "textures/bstjumps1_sfx/water",
+        q3_surface::SURF_NONSOLID,
+        q3_contents::CONTENTS_WATER | q3_contents::CONTENTS_TRANSLUCENT,
+    );
+    let sh_watercaulk = b.add_shader(
+        "textures/bstjumps1_sfx/watercaulk",
+        q3_surface::SURF_NODRAW | q3_surface::SURF_NONSOLID,
+        q3_contents::CONTENTS_WATER | q3_contents::CONTENTS_TRANSLUCENT,
+    );
+    let sh_slime = b.add_shader(
+        "textures/liquids/slime",
+        q3_surface::SURF_NONSOLID,
+        q3_contents::CONTENTS_SLIME,
+    );
+    let sh_lava = b.add_shader(
+        "textures/bstjumps1_sfx/lava_bright",
+        0xc10,
+        q3_contents::CONTENTS_LAVA | q3_contents::CONTENTS_TRANSLUCENT,
+    );
+    let sh_trigger = b.add_shader(
+        "textures/common/trigger",
+        q3_surface::SURF_NODRAW,
+        q3_contents::CONTENTS_TRIGGER,
+    );
+
+    // Model *0: 1 solid floor + 4 liquid brushes (water, watercaulk, slime, lava)
+    b.add_box_brush([-256.0, -256.0, -32.0], [256.0, 256.0, 0.0], sh_floor);
+    b.add_box_brush([0.0, -64.0, -128.0], [128.0, 64.0, 0.0], sh_water);
+    b.add_box_brush([128.0, -64.0, -128.0], [256.0, 64.0, -32.0], sh_watercaulk);
+    b.add_box_brush([-128.0, -64.0, -64.0], [0.0, 64.0, 0.0], sh_slime);
+    b.add_box_brush([-256.0, -64.0, -64.0], [-128.0, 64.0, 0.0], sh_lava);
+    let world_brush_count = b.brushes.len() as i32;
+
+    // Model *1: trigger_push pad at X=[0..64], Y=[-32..32], Z=[0..16] -> centroid (32, 0, 8)
+    let push_brush = b.add_box_brush([0.0, -32.0, 0.0], [64.0, 32.0, 16.0], sh_trigger);
+
+    // 512×512 QU (= 16m × 16m) floor polygon with intentionally bogus ST=[0..1]
+    b.add_quad_face(
+        FACE_TYPE_POLYGON,
+        sh_floor,
+        [
+            [-256.0, -256.0, 0.0],
+            [256.0, -256.0, 0.0],
+            [256.0, 256.0, 0.0],
+            [-256.0, 256.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    );
+    // Visible water surface face (MUST remain in render_meshes!)
+    b.add_quad_face(
+        FACE_TYPE_POLYGON,
+        sh_water,
+        [
+            [0.0, -64.0, 0.0],
+            [128.0, -64.0, 0.0],
+            [128.0, 64.0, 0.0],
+            [0.0, 64.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    );
+    // Invisible watercaulk face (MUST be skipped from render_meshes while volume stays in liquid_volumes!)
+    b.add_quad_face(
+        FACE_TYPE_POLYGON,
+        sh_watercaulk,
+        [
+            [128.0, -64.0, -32.0],
+            [256.0, -64.0, -32.0],
+            [256.0, 64.0, -32.0],
+            [128.0, 64.0, -32.0],
+        ],
+        [0.0, 0.0, 1.0],
+    );
+
+    let world_surf_count = b.faces.len() as i32;
+    b.models.push(BspModel {
+        mins: [-256.0, -256.0, -128.0],
+        maxs: [256.0, 256.0, 64.0],
+        first_surface: 0,
+        num_surfaces: world_surf_count,
+        first_brush: 0,
+        num_brushes: world_brush_count,
+    });
+    b.models.push(BspModel {
+        mins: [0.0, -32.0, 0.0],
+        maxs: [64.0, 32.0, 16.0],
+        first_surface: 0,
+        num_surfaces: 0,
+        first_brush: push_brush,
+        num_brushes: 1,
+    });
+
+    let loaded = load_bsp_bytes(&b.build(), "synth_liquid_push").unwrap();
+
+    // 1. Liquid volumes: 2 Water (water + watercaulk), 1 Slime, 1 Lava
+    assert_eq!(loaded.collision_brushes.len(), 1);
+    assert_eq!(loaded.liquid_volumes.len(), 4);
+    assert_eq!(loaded.stats.liquid_volume_count, 4);
+    assert_eq!(
+        loaded
+            .liquid_volumes
+            .iter()
+            .filter(|v| v.kind == LiquidKind::Water)
+            .count(),
+        2
+    );
+    assert_eq!(
+        loaded
+            .liquid_volumes
+            .iter()
+            .filter(|v| v.kind == LiquidKind::Slime)
+            .count(),
+        1
+    );
+    assert_eq!(
+        loaded
+            .liquid_volumes
+            .iter()
+            .filter(|v| v.kind == LiquidKind::Lava)
+            .count(),
+        1
+    );
+
+    // Water surface kept in render_meshes; watercaulk excluded from render_meshes
+    assert!(loaded
+        .render_meshes
+        .iter()
+        .any(|m| m.shader_name == "textures/bstjumps1_sfx/water"));
+    assert!(!loaded
+        .render_meshes
+        .iter()
+        .any(|m| m.shader_name == "textures/bstjumps1_sfx/watercaulk"));
+
+    // 2. Push trigger ballistic velocity check: centroid=(32,0,8) -> dest=(320,0,400), h=392, g=800
+    assert_eq!(loaded.push_triggers.len(), 1);
+    let pt = &loaded.push_triggers[0];
+    let expected_t = (392.0_f32 / 400.0).sqrt();
+    let expected_vx = (320.0 - 32.0) / expected_t;
+    let expected_vz = expected_t * 800.0;
+    assert!((pt.launch_vel.x - expected_vx).abs() < 1e-2);
+    assert!((pt.launch_vel.z - expected_vz).abs() < 1e-2);
+
+    // 3. True 1:1 physical metric UVs on 512×512 QU (= 16.0m × 16.0m) floor polygon
+    let floor_mesh = loaded
+        .render_meshes
+        .iter()
+        .find(|m| m.shader_name == "textures/urt/concrete/floor_grid")
+        .unwrap();
+    let mut min_u = f32::INFINITY;
+    let mut max_u = f32::NEG_INFINITY;
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for &[u, v] in floor_mesh.uvs.as_chunks::<2>().0 {
+        min_u = min_u.min(u);
+        max_u = max_u.max(u);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    assert!(
+        ((max_u - min_u) - 16.0).abs() < 1e-4 && ((max_v - min_v) - 16.0).abs() < 1e-4,
+        "16m×16m floor must span exact 16.0×16.0 metric UV units, got {:.3}×{:.3}",
+        max_u - min_u,
+        max_v - min_v
+    );
+}
+
+#[test]
+fn verifies_bstjumps_liquid_volumes_push_triggers_metric_uvs_and_water_tunnel_traversal() {
+    let cache_dir = Path::new("/Users/mf1022/.cache/urt-oracle/maps");
+    let bst_path = cache_dir.join("ut42_bstjumps_u2.pk3");
+    if !bst_path.exists() {
+        return;
+    }
+
+    let loaded = load_pk3_file(&bst_path, None, BspLoadOptions::default())
+        .expect("load ut42_bstjumps_u2.pk3");
+
+    // 1. Exact BST Jumps liquid & push trigger counts
+    let water_count = loaded
+        .liquid_volumes
+        .iter()
+        .filter(|v| v.kind == LiquidKind::Water)
+        .count();
+    let lava_count = loaded
+        .liquid_volumes
+        .iter()
+        .filter(|v| v.kind == LiquidKind::Lava)
+        .count();
+    assert_eq!(water_count, 13, "ut42_bstjumps_u2 must extract all 13 water volumes");
+    assert_eq!(lava_count, 75, "ut42_bstjumps_u2 must extract all 75 lava volumes");
+    assert_eq!(
+        loaded.push_triggers.len(),
+        2,
+        "ut42_bstjumps_u2 must extract both trigger_push jump-pads"
+    );
+    for pt in &loaded.push_triggers {
+        assert!(
+            pt.launch_vel.z > 1000.0,
+            "BST jump-pad '{}' must launch sharply upward, got {:?}",
+            pt.target,
+            pt.launch_vel
+        );
+    }
+
+    // Water surface visible in render_meshes; watercaulk excluded from render_meshes but in liquid_volumes
+    assert!(loaded
+        .render_meshes
+        .iter()
+        .any(|m| m.shader_name == "textures/bstjumps1_sfx/water"));
+    assert!(!loaded
+        .render_meshes
+        .iter()
+        .any(|m| m.shader_name == "textures/bstjumps1_sfx/watercaulk"));
+    assert!(loaded
+        .liquid_volumes
+        .iter()
+        .any(|v| v.shader_name == "textures/bstjumps1_sfx/watercaulk"));
+
+    // 2. Verify true 1:1 physical metric UV density across render triangles (median dUV/dMeters ~ 1.0)
+    let mut uv_per_meter_samples = Vec::new();
+    for mesh in &loaded.render_meshes {
+        for &[i0, i1, _i2] in mesh.indices.as_chunks::<3>().0.iter().step_by(7) {
+            let p0 = [
+                mesh.positions[i0 as usize * 3],
+                mesh.positions[i0 as usize * 3 + 1],
+                mesh.positions[i0 as usize * 3 + 2],
+            ];
+            let p1 = [
+                mesh.positions[i1 as usize * 3],
+                mesh.positions[i1 as usize * 3 + 1],
+                mesh.positions[i1 as usize * 3 + 2],
+            ];
+            let dm = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2) + (p1[2] - p0[2]).powi(2))
+                .sqrt();
+            let u0 = mesh.uvs[i0 as usize * 2];
+            let v0 = mesh.uvs[i0 as usize * 2 + 1];
+            let u1 = mesh.uvs[i1 as usize * 2];
+            let v1 = mesh.uvs[i1 as usize * 2 + 1];
+            let duv = ((u1 - u0).powi(2) + (v1 - v0).powi(2)).sqrt();
+            if dm > 0.25 && duv > 1e-4 {
+                uv_per_meter_samples.push(duv / dm);
+            }
+        }
+    }
+    uv_per_meter_samples.sort_by(|a, b| a.total_cmp(b));
+    let median_uv_per_m = uv_per_meter_samples[uv_per_meter_samples.len() / 2];
+    assert!(
+        (median_uv_per_m - 1.0).abs() < 0.05,
+        "expected true 1:1 physical metric UVs (median dUV/dMeter ~ 1.0), got {median_uv_per_m:.4}"
+    );
+
+    // 3. End-to-end simulation of BST Jumps start water tank & underwater tunnel!
+    //    Shaft 1 (brush 5831 water): X=[1984..2168], Y=[-256..128], Z=[-1088..-720]
+    //    Tunnel  (brush 5832 watercaulk): X=[2168..3136], Y=[-176..48], Z=[-1072..-848]
+    //    Shaft 2 (brush 5830 water): X=[3136..3320], Y=[-256..128], Z=[-1088..-720]
+    //    Exit deck: X>=3320, Z=-720!
+    let sim_liquids: Vec<LiquidVolume> = loaded
+        .liquid_volumes
+        .iter()
+        .map(|lv| LiquidVolume {
+            kind: lv.kind,
+            bounds: lv.bounds,
+            planes: lv.planes.clone(),
+        })
+        .collect();
+    let world = CollisionWorld::with_liquids(loaded.collision_brushes.clone(), sim_liquids);
+    let cfg = PhysicsConfig::urt_authentic();
+
+    // Drop into Shaft 1 from above water (Z = -600 into water surface at Z = -720)
+    let mut player = PlayerState::spawn(Vec3::new(2076.0, -64.0, -600.0), 0.0, &cfg);
+    player.vel = Vec3::new(0.0, 0.0, -500.0);
+
+    // Phase 1: Drop into water & dive down to tunnel centerline Z = -960 (Crouch)
+    for tick in 1..=350 {
+        let btns = if player.pos.z > -955.0 {
+            buttons::CROUCH
+        } else {
+            0
+        };
+        pmove_step(
+            &mut player,
+            &PlayerInput {
+                tick,
+                yaw: 0.0,
+                buttons: btns,
+                ..Default::default()
+            },
+            &world,
+            &cfg,
+        );
+        if player.pos.z <= -950.0 {
+            break;
+        }
+    }
+    assert_eq!(player.health, 100.0, "dropping into BST Shaft 1 must deal 0 fall damage");
+    assert_eq!(player.water_level, 3, "player must be fully submerged in BST Shaft 1");
+    assert!(
+        player.pos.z <= -940.0 && player.pos.z >= -1060.0,
+        "player should reach tunnel depth, z={:.1}",
+        player.pos.z
+    );
+
+    // Phase 2: Swim forward (+X) all the way through the octagonal watercaulk tunnel (X=2168..3136) into Shaft 2!
+    let mut saw_mid_tunnel_submerged = false;
+    for tick in 351..=2200 {
+        // Hold steady depth near Z = -960 while swimming +X
+        let pitch = if player.pos.z < -975.0 {
+            0.20
+        } else if player.pos.z > -945.0 {
+            -0.20
+        } else {
+            0.0
+        };
+        pmove_step(
+            &mut player,
+            &PlayerInput {
+                tick,
+                forward: 1.0,
+                yaw: 0.0,
+                pitch,
+                ..Default::default()
+            },
+            &world,
+            &cfg,
+        );
+        if player.pos.x > 2500.0 && player.pos.x < 2800.0 && player.water_level == 3 {
+            saw_mid_tunnel_submerged = true;
+        }
+        if player.pos.x > 3220.0 {
+            break;
+        }
+    }
+    assert!(
+        saw_mid_tunnel_submerged,
+        "watercaulk tunnel (brush 5832) must keep player submerged (water_level=3) mid-tunnel"
+    );
+    assert!(
+        player.pos.x > 3200.0,
+        "player must swim all the way through BST tunnel into Shaft 2 (X>3200), got x={:.1}",
+        player.pos.x
+    );
+
+    // Phase 3: Swim straight up Shaft 2 (Space + W toward +X exit lip at X=3320, Z=-720) and surface onto exit deck!
+    let mut exited_onto_deck = false;
+    for tick in 2201..=3200 {
+        pmove_step(
+            &mut player,
+            &PlayerInput {
+                tick,
+                forward: 1.0,
+                yaw: 0.0,
+                buttons: buttons::JUMP,
+                ..Default::default()
+            },
+            &world,
+            &cfg,
+        );
+        if player.pos.x > 3330.0 && player.pos.z >= -700.0 && player.water_level == 0 {
+            exited_onto_deck = true;
+            break;
+        }
+    }
+    assert!(
+        exited_onto_deck,
+        "player must swim up BST Shaft 2 and water-jump cleanly onto Z=-720 exit deck, pos={:?} vel={:?} wl={}",
+        player.pos,
+        player.vel,
+        player.water_level
+    );
+
+    // 4. Also verify ut4_abbey & ut4_casa water fountain volumes!
+    let abbey_path = cache_dir.join("ut4_abbey.bsp");
+    if abbey_path.exists() {
+        let abbey = load_map_file(&abbey_path, None).expect("load ut4_abbey.bsp");
+        assert_eq!(
+            abbey
+                .liquid_volumes
+                .iter()
+                .filter(|v| v.kind == LiquidKind::Water)
+                .count(),
+            1,
+            "ut4_abbey must extract 1 water fountain volume"
+        );
+    }
+    let casa_path = cache_dir.join("ut4_casa.bsp");
+    if casa_path.exists() {
+        let casa = load_map_file(&casa_path, None).expect("load ut4_casa.bsp");
+        assert_eq!(
+            casa.liquid_volumes
+                .iter()
+                .filter(|v| v.kind == LiquidKind::Water)
+                .count(),
+            4,
+            "ut4_casa must extract all 4 water fountain volumes"
+        );
+    }
 }

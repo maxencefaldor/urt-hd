@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { float, texture, uv } from "three/tsl";
 import { MaterialRegistry } from "@urt-hd/material-system";
 import { QU_TO_METERS, simToRenderPos, type SimVec3 } from "./coords.js";
 
@@ -115,6 +116,13 @@ export interface BspTriggerHurtDto {
   damage: number;
 }
 
+/** Extracted liquid volume (water, slime, lava) emitted by `crates/bsp-loader` (`BspLiquidVolume`). */
+export interface BspLiquidVolumeDto {
+  kind: "Water" | "Slime" | "Lava" | string;
+  shader_name?: string;
+  bounds: BspAabbDto;
+}
+
 /** Diagnostic summary emitted alongside `LoadedBspMap` (`BspLoadStats`). */
 export interface BspLoadStatsDto {
   entity_count: number;
@@ -151,6 +159,7 @@ export interface LoadedBspMapDto {
   render_meshes: BspMaterialMeshDto[];
   teleporters?: BspTeleporterDto[];
   hurt_triggers?: BspTriggerHurtDto[];
+  liquid_volumes?: BspLiquidVolumeDto[];
   worldspawn?: Record<string, string>;
   stats?: BspLoadStatsDto;
   /** Optional base64-encoded PNG atlas of all baked Quake III BSP lightmap pages. */
@@ -160,7 +169,7 @@ export interface LoadedBspMapDto {
 export interface BuildBspArenaOptions {
   /** Render subtle translucent glowing cyan portal frames/pads for walk-in teleporters (default: true). */
   showTeleporters?: boolean;
-  /** Intensity multiplier for baked Quake III BSP lightmaps (default: 1.35). */
+  /** Intensity multiplier for baked Quake III BSP lightmaps (default: 1.65). */
   lightMapIntensity?: number;
 }
 
@@ -1340,16 +1349,113 @@ function buildArenaLightsAndLandmarks(
 }
 
 const NON_SHADOW_SHADER_RE =
-  /(?:glass|water|slime|lava|nonsolid|hollow|flare|beam|glow|fog|mirror|sky|alpha|(?:^|[_/:-])(?:trans|transparent|light\d*|decal)(?:$|[_/:-]))/i;
+  /(?:glass|window|water|slime|lava|liquid|nonsolid|hollow|flare|beam|glow|fog|mirror|sky|alpha|foliage|leaf|leaves|vine|ivy|bush|plant|tree|grass|fern|hedge|grate|fence|wire|chain|sign|poster|graffiti|(?:^|[_/:-])(?:trans|transparent|light\d*|decal)(?:$|[_/:-]))/i;
+
+const WATER_SHADER_RE = /(?:liquids?\/|(?:^|[/_-])water(?:$|[_/-]))/i;
 
 /**
  * Returns `true` if a BSP shader batch represents opaque structural architecture that should
- * cast directional shadows, excluding translucent glass, liquids, lava/lights, and hollow walls.
+ * cast directional shadows, excluding translucent water, glass, foliage, decals, and hollow walls.
  */
-function isStructuralShadowCaster(shaderName: string): boolean {
+function isStructuralShadowCaster(shaderName: string, semanticMaterialId?: string): boolean {
+  if (
+    semanticMaterialId === "castle/water_basin" ||
+    semanticMaterialId === "castle/stained_glass" ||
+    semanticMaterialId === "glass/architectural" ||
+    semanticMaterialId === "volcanic/magma_lava"
+  ) {
+    return false;
+  }
   const trimmed = shaderName.trim();
   if (!trimmed) return true;
   return !NON_SHADOW_SHADER_RE.test(trimmed);
+}
+
+/** Returns `true` if a BSP render batch represents a translucent water surface. */
+function isWaterSurfaceBatch(shaderName: string, semanticMaterialId: string): boolean {
+  if (semanticMaterialId === "castle/water_basin") return true;
+  return WATER_SHADER_RE.test(shaderName.trim());
+}
+
+interface HorizontalWaterTri {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  avgY: number;
+  area: number;
+}
+
+/**
+ * Creates a subdivided horizontal water top-surface BufferGeometry with exact world-space
+ * metric UVs (`u = worldX`, `v = worldZ`) so TSL ripples scale seamlessly on pools of any size.
+ */
+function createWorldUvWaterSurfaceGeometry(
+  x0: number,
+  x1: number,
+  y: number,
+  z0: number,
+  z1: number,
+): THREE.BufferGeometry {
+  const sx = x1 - x0;
+  const sz = z1 - z0;
+  const segX = Math.max(2, Math.min(32, Math.round(sx / 0.75)));
+  const segZ = Math.max(2, Math.min(32, Math.round(sz / 0.75)));
+  const cols = segX + 1;
+  const rows = segZ + 1;
+
+  const positions = new Float32Array(cols * rows * 3);
+  const normals = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
+
+  let vi = 0;
+  let ui = 0;
+  for (let iz = 0; iz <= segZ; iz++) {
+    const tz = iz / segZ;
+    const pz = z0 + sz * tz;
+    for (let ix = 0; ix <= segX; ix++) {
+      const tx = ix / segX;
+      const px = x0 + sx * tx;
+      positions[vi] = px;
+      positions[vi + 1] = y;
+      positions[vi + 2] = pz;
+      normals[vi] = 0;
+      normals[vi + 1] = 1;
+      normals[vi + 2] = 0;
+      vi += 3;
+
+      uvs[ui] = px;
+      uvs[ui + 1] = pz;
+      ui += 2;
+    }
+  }
+
+  const indices = new Uint32Array(segX * segZ * 6);
+  let ii = 0;
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iz * cols + ix;
+      const b = a + 1;
+      const c = (iz + 1) * cols + ix;
+      const d = c + 1;
+      // CCW winding when viewed from +Y (facing upward)
+      indices[ii++] = a;
+      indices[ii++] = c;
+      indices[ii++] = d;
+      indices[ii++] = a;
+      indices[ii++] = d;
+      indices[ii++] = b;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.Uint32BufferAttribute(indices, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 /**
@@ -1519,8 +1625,10 @@ export function buildBspArenaScene(
   const geometries: THREE.BufferGeometry[] = [];
   const localMaterials: THREE.Material[] = [];
   const lightmappedMeshes: THREE.Mesh[] = [];
+  const waterMeshes: THREE.Mesh[] = [];
+  const existingWaterTris: HorizontalWaterTri[] = [];
   const sceneBounds = new THREE.Box3();
-  const lightMapIntensity = options.lightMapIntensity ?? 1.35;
+  const lightMapIntensity = options.lightMapIntensity ?? 1.65;
 
   for (let i = 0; i < bsp.render_meshes.length; i++) {
     const batch = bsp.render_meshes[i];
@@ -1584,30 +1692,204 @@ export function buildBspArenaScene(
 
     geometries.push(geo);
 
+    const isWater = isWaterSurfaceBatch(batch.shader_name, batch.semantic_material_id);
     const mesh = new THREE.Mesh(geo);
     mesh.name = batch.shader_name || `bsp_batch_${i}`;
     mesh.receiveShadow = true;
-    mesh.castShadow = isStructuralShadowCaster(batch.shader_name);
+    mesh.castShadow = isStructuralShadowCaster(batch.shader_name, batch.semantic_material_id);
+    if (isWater) {
+      mesh.renderOrder = 2;
+    }
     mesh.userData = {
       semanticMaterialId: batch.semantic_material_id,
       shaderName: batch.shader_name,
     };
 
     registry.bindMesh(mesh, batch.semantic_material_id);
-    if (hasLightmapUvs) {
+    if (isWater) {
+      waterMeshes.push(mesh);
+      // Record horizontal water triangles so synthesized liquid_volumes never duplicate existing surfaces.
+      for (let t = 0; t + 2 < indices.length; t += 3) {
+        const i0 = indices[t]! * 3;
+        const i1 = indices[t + 1]! * 3;
+        const i2 = indices[t + 2]! * 3;
+        if (i0 + 2 >= positions.length || i1 + 2 >= positions.length || i2 + 2 >= positions.length) {
+          continue;
+        }
+        const y0 = positions[i0 + 1]!;
+        const y1 = positions[i1 + 1]!;
+        const y2 = positions[i2 + 1]!;
+        const minY = Math.min(y0, y1, y2);
+        const maxY = Math.max(y0, y1, y2);
+        if (maxY - minY > 0.18) continue;
+
+        const x0 = positions[i0]!;
+        const z0 = positions[i0 + 2]!;
+        const x1 = positions[i1]!;
+        const z1 = positions[i1 + 2]!;
+        const x2 = positions[i2]!;
+        const z2 = positions[i2 + 2]!;
+        const area = 0.5 * Math.abs((x1 - x0) * (z2 - z0) - (x2 - x0) * (z1 - z0));
+        if (area < 1e-4) continue;
+
+        existingWaterTris.push({
+          minX: Math.min(x0, x1, x2),
+          maxX: Math.max(x0, x1, x2),
+          minZ: Math.min(z0, z1, z2),
+          maxZ: Math.max(z0, z1, z2),
+          avgY: (y0 + y1 + y2) / 3,
+          area,
+        });
+      }
+    } else if (hasLightmapUvs) {
       lightmappedMeshes.push(mesh);
     }
     group.add(mesh);
   }
 
+  // Synthesize crisp subdivided translucent reflective water top surfaces for any BSP `liquid_volumes`
+  // (e.g. BST swim shafts & pools) whose top height is not already covered by an existing water batch.
+  if (bsp.liquid_volumes && bsp.liquid_volumes.length > 0) {
+    interface ParsedWaterVol {
+      x0: number;
+      x1: number;
+      y0: number;
+      y1: number;
+      z0: number;
+      z1: number;
+      shaderName?: string;
+    }
+
+    const waterVols: ParsedWaterVol[] = [];
+    for (let i = 0; i < bsp.liquid_volumes.length; i++) {
+      const vol = bsp.liquid_volumes[i];
+      if (!vol || vol.kind.toLowerCase() !== "water") continue;
+      const x0 = vol.bounds.min.x * QU_TO_METERS;
+      const x1 = vol.bounds.max.x * QU_TO_METERS;
+      const y0 = vol.bounds.min.z * QU_TO_METERS; // Sim Z -> Render Y
+      const y1 = vol.bounds.max.z * QU_TO_METERS;
+      const z0 = -vol.bounds.max.y * QU_TO_METERS; // Sim Y -> Render -Z
+      const z1 = -vol.bounds.min.y * QU_TO_METERS;
+      if (x1 - x0 <= 0.05 || y1 - y0 <= 0.05 || z1 - z0 <= 0.05) continue;
+      waterVols.push({ x0, x1, y0, y1, z0, z1, shaderName: vol.shader_name });
+    }
+
+    for (let i = 0; i < waterVols.length; i++) {
+      const v = waterVols[i]!;
+      const volArea = (v.x1 - v.x0) * (v.z1 - v.z0);
+
+      // Skip internal horizontal seams directly submerged beneath another stacked water volume.
+      let submergedUnderWater = false;
+      for (let j = 0; j < waterVols.length; j++) {
+        if (i === j) continue;
+        const other = waterVols[j]!;
+        if (other.y0 <= v.y1 + 0.08 && other.y1 > v.y1 + 0.12) {
+          const ox = Math.max(0, Math.min(v.x1, other.x1) - Math.max(v.x0, other.x0));
+          const oz = Math.max(0, Math.min(v.z1, other.z1) - Math.max(v.z0, other.z0));
+          if (ox * oz >= volArea * 0.75) {
+            submergedUnderWater = true;
+            break;
+          }
+        }
+      }
+      if (submergedUnderWater) continue;
+
+      // Check whether existing horizontal water triangles already cover this water top surface.
+      let coveredArea = 0;
+      for (let t = 0; t < existingWaterTris.length; t++) {
+        const tri = existingWaterTris[t]!;
+        if (Math.abs(tri.avgY - v.y1) > 0.16) continue;
+        const ox = Math.max(0, Math.min(v.x1, tri.maxX) - Math.max(v.x0, tri.minX));
+        const oz = Math.max(0, Math.min(v.z1, tri.maxZ) - Math.max(v.z0, tri.minZ));
+        if (ox > 0 && oz > 0) {
+          const bboxArea = Math.max(1e-5, (tri.maxX - tri.minX) * (tri.maxZ - tri.minZ));
+          coveredArea += tri.area * Math.min(1, (ox * oz) / bboxArea);
+        }
+      }
+      if (coveredArea >= volArea * 0.5) continue;
+
+      // Position 1cm below bounds.max.z to eliminate z-fighting with any coplanar brush edge.
+      const surfaceY = v.y1 - 0.01;
+      const waterGeo = createWorldUvWaterSurfaceGeometry(v.x0, v.x1, surfaceY, v.z0, v.z1);
+      if (waterGeo.boundingBox && !waterGeo.boundingBox.isEmpty()) {
+        sceneBounds.union(waterGeo.boundingBox);
+      }
+      geometries.push(waterGeo);
+
+      const waterMesh = new THREE.Mesh(waterGeo);
+      waterMesh.name = v.shaderName
+        ? `bsp_water_surface_${v.shaderName}_${i}`
+        : `bsp_water_surface_${i}`;
+      waterMesh.renderOrder = 2;
+      waterMesh.castShadow = false;
+      waterMesh.receiveShadow = true;
+      waterMesh.userData = {
+        semanticMaterialId: "castle/water_basin",
+        shaderName: v.shaderName ?? "synthesized_water",
+        synthesizedWaterVolume: true,
+      };
+      registry.bindMesh(waterMesh, "castle/water_basin");
+      waterMeshes.push(waterMesh);
+      group.add(waterMesh);
+    }
+  }
+
   // Decode optional baked Quake III lightmap PNG atlas & apply cleanly via per-scene cloned materials
-  // so MaterialRegistry's shared materials stay unpolluted across map switches and async Poly Haven
-  // texture upgrades / Texture Pack hot-swaps automatically retain baked GI lightmaps with zero leaks!
+  // (plus translucent double-sided animated clones for all BSP water surfaces) so MaterialRegistry's
+  // shared materials stay unpolluted across map switches and Texture Pack hot-swaps retain both!
   let disposed = false;
   let lightmapTexture: THREE.Texture | null = null;
   let lightmapImage: HTMLImageElement | null = null;
   const baseToLightmappedMat = new Map<THREE.Material, THREE.Material>();
   const activeClonedLightmapMats = new Set<THREE.Material>();
+  const baseToWaterMat = new Map<THREE.Material, THREE.Material>();
+  const activeClonedWaterMats = new Set<THREE.Material>();
+
+  const syncWaterMaterials = (): void => {
+    if (disposed || waterMeshes.length === 0) return;
+
+    const usedWaterClones = new Set<THREE.Material>();
+    for (let i = 0; i < waterMeshes.length; i++) {
+      const mesh = waterMeshes[i]!;
+      const curMat = mesh.material;
+      if (Array.isArray(curMat)) continue;
+
+      if (activeClonedWaterMats.has(curMat)) {
+        usedWaterClones.add(curMat);
+        continue;
+      }
+
+      // If MaterialRegistry's active water material already provides native translucent
+      // double-sided Fresnel water (transparent + DoubleSide + depthWrite=false), preserve it directly!
+      if (curMat.transparent && curMat.side === THREE.DoubleSide && !curMat.depthWrite) {
+        continue;
+      }
+
+      let cloned = baseToWaterMat.get(curMat);
+      if (!cloned) {
+        cloned = curMat.clone();
+        cloned.transparent = true;
+        cloned.opacity = 0.74;
+        cloned.depthWrite = false;
+        cloned.side = THREE.DoubleSide;
+        cloned.needsUpdate = true;
+        baseToWaterMat.set(curMat, cloned);
+        activeClonedWaterMats.add(cloned);
+      }
+      mesh.material = cloned;
+      usedWaterClones.add(cloned);
+    }
+
+    if (usedWaterClones.size < activeClonedWaterMats.size) {
+      for (const [baseMat, cloneMat] of baseToWaterMat.entries()) {
+        if (!usedWaterClones.has(cloneMat)) {
+          cloneMat.dispose();
+          baseToWaterMat.delete(baseMat);
+          activeClonedWaterMats.delete(cloneMat);
+        }
+      }
+    }
+  };
 
   const syncLightmapMaterials = (): void => {
     if (disposed || !lightmapTexture || lightmappedMeshes.length === 0) return;
@@ -1631,9 +1913,16 @@ export function buildBspArenaScene(
         const lmCapable = cloned as THREE.Material & {
           lightMap?: THREE.Texture | null;
           lightMapIntensity?: number;
+          lightMapNode?: unknown;
         };
         lmCapable.lightMap = lightmapTexture;
         lmCapable.lightMapIntensity = lightMapIntensity;
+        // Explicitly bind TSL lightMapNode on NodeMaterials so WebGPU always samples uv(1)
+        // with flipY=true matching crates/bsp-loader/src/lightmap.rs!
+        if ("lightMapNode" in cloned) {
+          lmCapable.lightMapNode = texture(lightmapTexture, uv(1))
+            .rgb.mul(float(lightMapIntensity));
+        }
         cloned.needsUpdate = true;
         baseToLightmappedMat.set(curMat, cloned);
         activeClonedLightmapMats.add(cloned);
@@ -1653,6 +1942,8 @@ export function buildBspArenaScene(
       }
     }
   };
+
+  syncWaterMaterials();
 
   let unsubscribePack: (() => void) | null = null;
   const atlasB64 = bsp.lightmap_atlas_png_b64?.trim();
@@ -1684,9 +1975,12 @@ export function buildBspArenaScene(
     img.src = atlasB64.startsWith("data:")
       ? atlasB64
       : `data:image/png;base64,${atlasB64}`;
+  }
 
+  if (atlasB64 || waterMeshes.length > 0) {
     unsubscribePack = registry.onPackChange(() => {
       syncLightmapMaterials();
+      syncWaterMaterials();
     });
   }
 
@@ -1783,11 +2077,18 @@ export function buildBspArenaScene(
     group.add(teleporterGroup);
   }
 
+  const needsPerFrameMaterialSync = Boolean(atlasB64) || waterMeshes.length > 0;
+
   return {
     group,
     bounds: sceneBounds.isEmpty() ? undefined : sceneBounds,
     teleporterGroup,
-    update: atlasB64 ? () => syncLightmapMaterials() : undefined,
+    update: needsPerFrameMaterialSync
+      ? () => {
+          syncLightmapMaterials();
+          syncWaterMaterials();
+        }
+      : undefined,
     dispose: () => {
       disposed = true;
       unsubscribePack?.();
@@ -1800,6 +2101,11 @@ export function buildBspArenaScene(
       }
       activeClonedLightmapMats.clear();
       baseToLightmappedMat.clear();
+      for (const waterMat of activeClonedWaterMats) {
+        waterMat.dispose();
+      }
+      activeClonedWaterMats.clear();
+      baseToWaterMat.clear();
       if (lightmapTexture) {
         lightmapTexture.dispose();
         lightmapTexture = null;

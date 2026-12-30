@@ -1307,6 +1307,139 @@ export function generateProceduralPbrSet(
           metal = 0.0;
           break;
         }
+
+        case "rock_cliff": {
+          const strata = tileableAnisoFbm(u, v, 4, 10, 4, seed + 13);
+          const crag = tileableVoronoi(u + strata * 0.06, v + macro * 0.04, 5, seed + 41);
+          const ridge = smoothstep01(0.18, 0.72, crag);
+          const shade = 0.58 + ridge * 0.36 + (strata - 0.5) * 0.24;
+          r = lerp(secRgb[0], baseRgb[0], ridge * 0.7 + grain * 0.3) * shade;
+          g = lerp(secRgb[1], baseRgb[1], ridge * 0.7 + grain * 0.3) * shade;
+          b = lerp(secRgb[2], baseRgb[2], ridge * 0.7 + grain * 0.3) * shade;
+          height = 0.18 + ridge * 0.58 + strata * 0.22;
+          ao = 0.42 + ridge * 0.52;
+          rough = spec.roughnessBase + (1 - ridge) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
+
+        case "stucco_plaster": {
+          const trowel = tileableFbm(u, v, 6, 4, seed + 19);
+          const finePore = tileableFbm(u, v, 24, 3, seed + 73);
+          const shade = 0.88 + (trowel - 0.5) * 0.18 + (finePore - 0.5) * 0.08;
+          r = lerp(baseRgb[0], secRgb[0], trowel * 0.45) * shade;
+          g = lerp(baseRgb[1], secRgb[1], trowel * 0.45) * shade;
+          b = lerp(baseRgb[2], secRgb[2], trowel * 0.45) * shade;
+          height = 0.46 + (trowel - 0.5) * 0.24 + (finePore - 0.5) * 0.16;
+          ao = 0.84 + finePore * 0.14;
+          rough = spec.roughnessBase + (trowel - 0.5) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
+
+        case "foliage": {
+          const canopy = tileableVoronoi(u, v, 10, seed + 59);
+          const leafCluster = tileableFbm(u, v, 14, 4, seed + 101);
+          const tip = smoothstep01(0.2, 0.85, leafCluster * 0.65 + (1 - canopy) * 0.35);
+          r = lerp(secRgb[0], lerp(baseRgb[0], accRgb[0], micro * 0.5), tip) * (0.76 + grain * 0.36);
+          g = lerp(secRgb[1], lerp(baseRgb[1], accRgb[1], micro * 0.5), tip) * (0.76 + grain * 0.36);
+          b = lerp(secRgb[2], lerp(baseRgb[2], accRgb[2], micro * 0.5), tip) * (0.76 + grain * 0.36);
+          height = 0.25 + tip * 0.55 + micro * 0.2;
+          ao = 0.48 + tip * 0.46;
+          rough = spec.roughnessBase + (1 - tip) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
+
+        case "tree_bark": {
+          const furrow = tileableAnisoFbm(u, v, 18, 3, 4, seed + 29);
+          const ridge = smoothstep01(0.32, 0.72, furrow);
+          const shade = 0.52 + ridge * 0.48 + (micro - 0.5) * 0.12;
+          r = lerp(secRgb[0], baseRgb[0], ridge) * shade;
+          g = lerp(secRgb[1], baseRgb[1], ridge) * shade;
+          b = lerp(secRgb[2], baseRgb[2], ridge) * shade;
+          height = 0.16 + ridge * 0.72 + micro * 0.12;
+          ao = 0.36 + ridge * 0.58;
+          rough = spec.roughnessBase + (1 - ridge) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
+
+        case "volcanic_lava": {
+          const plate = tileableVoronoi(u + macro * 0.06, v + grain * 0.05, 5, seed + 83);
+          const crust = smoothstep01(0.14, 0.38, plate);
+          r = lerp(accRgb[0], lerp(secRgb[0], baseRgb[0], grain), crust);
+          g = lerp(accRgb[1], lerp(secRgb[1], baseRgb[1], grain), crust);
+          b = lerp(accRgb[2], lerp(secRgb[2], baseRgb[2], grain), crust);
+          height = 0.12 + crust * 0.76 + (micro - 0.5) * 0.1;
+          ao = 0.35 + crust * 0.55;
+          rough = lerp(0.28, spec.roughnessBase, crust);
+          metal = 0.0;
+          break;
+        }
+
+        case "glass_architectural": {
+          const sheen = tileableFbm(u, v, 4, 2, seed + 17);
+          const edgeU = Math.min(u, 1 - u);
+          const edgeV = Math.min(v, 1 - v);
+          const mullion = edgeU < 0.025 || edgeV < 0.025;
+          r = mullion ? accRgb[0] : lerp(baseRgb[0], secRgb[0], sheen * 0.45);
+          g = mullion ? accRgb[1] : lerp(baseRgb[1], secRgb[1], sheen * 0.45);
+          b = mullion ? accRgb[2] : lerp(baseRgb[2], secRgb[2], sheen * 0.45);
+          height = mullion ? 0.78 : 0.5 + (sheen - 0.5) * 0.04;
+          ao = mullion ? 0.72 : 0.96;
+          rough = mullion ? 0.42 : spec.roughnessBase;
+          metal = mullion ? 0.7 : spec.metalnessBase;
+          break;
+        }
+
+        case "brushed_steel": {
+          const brush = tileableAnisoFbm(u, v, 4, 36, 3, seed + 47);
+          const panelSeam = u < 0.015 || u > 0.985 || v < 0.015 || v > 0.985;
+          const shade = panelSeam ? 0.55 : 0.84 + brush * 0.28;
+          r = lerp(secRgb[0], baseRgb[0], brush) * shade;
+          g = lerp(secRgb[1], baseRgb[1], brush) * shade;
+          b = lerp(secRgb[2], baseRgb[2], brush) * shade;
+          height = panelSeam ? 0.24 : 0.54 + (brush - 0.5) * 0.14;
+          ao = panelSeam ? 0.45 : 0.88 + brush * 0.1;
+          rough = panelSeam ? 0.62 : spec.roughnessBase + (brush - 0.5) * spec.roughnessVariance;
+          metal = panelSeam ? 0.45 : spec.metalnessBase;
+          break;
+        }
+
+        case "ceramic_tile": {
+          const cells = 4;
+          const tu = (u * cells) % 1;
+          const tv = (v * cells) % 1;
+          const tx = Math.floor(u * cells);
+          const ty = Math.floor(v * cells);
+          const isGrout = tu < 0.04 || tu > 0.96 || tv < 0.04 || tv > 0.96;
+          const tileVar = hash2d(tx, ty, seed + 67);
+          r = isGrout ? secRgb[0] : lerp(baseRgb[0], accRgb[0], tileVar * 0.35) * (0.9 + grain * 0.16);
+          g = isGrout ? secRgb[1] : lerp(baseRgb[1], accRgb[1], tileVar * 0.35) * (0.9 + grain * 0.16);
+          b = isGrout ? secRgb[2] : lerp(baseRgb[2], accRgb[2], tileVar * 0.35) * (0.9 + grain * 0.16);
+          height = isGrout ? 0.24 : 0.66 + (grain - 0.5) * 0.06;
+          ao = isGrout ? 0.52 : 0.92;
+          rough = isGrout ? 0.86 : spec.roughnessBase + (tileVar - 0.5) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
+
+        case "fabric_canvas": {
+          const warp = Math.sin(u * Math.PI * 64) * 0.5 + 0.5;
+          const weft = Math.sin(v * Math.PI * 64) * 0.5 + 0.5;
+          const weave = (warp + weft) * 0.5;
+          const drape = tileableFbm(u, v, 5, 3, seed + 91);
+          const shade = 0.78 + weave * 0.16 + drape * 0.16;
+          r = lerp(secRgb[0], baseRgb[0], drape) * shade;
+          g = lerp(secRgb[1], baseRgb[1], drape) * shade;
+          b = lerp(secRgb[2], baseRgb[2], drape) * shade;
+          height = 0.38 + weave * 0.28 + drape * 0.16;
+          ao = 0.74 + weave * 0.2;
+          rough = spec.roughnessBase + (1 - weave) * spec.roughnessVariance;
+          metal = 0.0;
+          break;
+        }
       }
 
       heightField[idx] = height;

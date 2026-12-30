@@ -104,12 +104,14 @@ fn main() {
 
     let s = &loaded.stats;
     println!(
-        "[bsp-loader] '{}' -> '{}' (map=\"{}\", brushes={}/{}, tris={}, verts={}, meshes={}, shaders={}, patches={}, spawns={}, teleporters={}, hurt_triggers={}, lightmaps={}/{} atlas={}x{} png_b64={}B, json_bytes={})",
+        "[bsp-loader] '{}' -> '{}' (map=\"{}\", brushes={}/{}, liquids={}, push={}, tris={}, verts={}, meshes={}, shaders={}, patches={}, spawns={}, teleporters={}, hurt_triggers={}, lightmaps={}/{} atlas={}x{} png_b64={}B, json_bytes={})",
         input_path.display(),
         output_path.display(),
         loaded.map_name,
         s.collision_brushes,
         s.world_raw_brushes,
+        s.liquid_volume_count,
+        s.push_trigger_count,
         s.total_triangles,
         s.total_vertices,
         s.render_mesh_batches,

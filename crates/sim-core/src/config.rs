@@ -68,6 +68,20 @@ pub struct PhysicsConfig {
     /// Outward horizontal jump-off impulse from a ladder (QU/s).
     pub ladder_jump_push: f32,
 
+    // --- Urban Terror Water / Swimming (measured against real UrT 4.3.4) ---
+    /// Swimming speed ratio relative to `run_speed` (UrT 4.3.4 exact: 0.50 -> 110.0 QU/s).
+    pub swim_scale: f32,
+    /// Underwater acceleration multiplier (UrT 4.3.4 exact: 4.0).
+    pub water_accelerate: f32,
+    /// Underwater friction multiplier per water level (UrT 4.3.4 exact: 1.0).
+    pub water_friction: f32,
+    /// Passive downward sink speed when idle in deep water (UrT 4.3.4 exact: 60.0 QU/s).
+    pub water_sink_speed: f32,
+    /// Forward horizontal launch velocity during `PM_CheckWaterJump` ledge vault (QU/s).
+    pub water_jump_forward_vel: f32,
+    /// Upward vertical launch velocity during `PM_CheckWaterJump` ledge vault (QU/s).
+    pub water_jump_up_vel: f32,
+
     // --- Urban Terror Fall Damage & Landing Fatigue ---
     /// Downward landing speed above which fall damage begins (QU/s).
     pub fall_damage_min_speed: f32,
@@ -186,6 +200,13 @@ impl PhysicsConfig {
 
             ladder_speed: 200.0,
             ladder_jump_push: 220.0,
+
+            swim_scale: 0.50,
+            water_accelerate: 4.0,
+            water_friction: 1.0,
+            water_sink_speed: 60.0,
+            water_jump_forward_vel: 200.0,
+            water_jump_up_vel: 350.0,
 
             fall_damage_min_speed: 520.0,
             fall_damage_severe_speed: 680.0,

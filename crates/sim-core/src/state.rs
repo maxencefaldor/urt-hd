@@ -90,6 +90,15 @@ pub struct PlayerState {
     pub ledge_target_z: f32,
     pub ledge_forward: Vec3,
 
+    // Water & swimming state (`0=dry, 1=feet, 2=waist/swim, 3=eyes submerged`;
+    // `water_type`: `0=none, 1=water, 2=slime, 3=lava`)
+    #[serde(default)]
+    pub water_level: u8,
+    #[serde(default)]
+    pub water_type: u8,
+    #[serde(default)]
+    pub waterjump_time_ms: i32,
+
     // Live movement telemetry (for HUD speedometer, jump distance & strafe coach)
     pub horizontal_speed: f32,
     pub peak_speed: f32,
@@ -147,6 +156,9 @@ impl PlayerState {
             jump_queue_remaining: 0,
             ledge_target_z: 0.0,
             ledge_forward: Vec3::ZERO,
+            water_level: 0,
+            water_type: 0,
+            waterjump_time_ms: 0,
             horizontal_speed: 0.0,
             peak_speed: 0.0,
             takeoff_speed: 0.0,
